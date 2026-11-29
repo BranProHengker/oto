@@ -2025,7 +2025,7 @@ impl Aside {
                             .map_or_else(Vec::new, |text| text.lines().collect::<Vec<_>>());
                         let plain_size = (lane_size * PLAIN_LYRICS_GROWTH).round();
                         if let Some(code_lines) = &code_lines {
-                            return vec![
+                            vec![
                                 div()
                                     .id("plain-lyrics")
                                     .role(Role::Paragraph)
@@ -2057,75 +2057,77 @@ impl Aside {
                                         )
                                     }))
                                     .into_any_element(),
-                            ];
-                        }
-                        // gpui wraps text by assuming each glyph sits right of the one before it,
-                        // which right-to-left text breaks, so such lyrics are wrapped here
-                        let rows = has_right_to_left(text).then(|| {
-                            text.lines()
-                                .map(|line| {
-                                    lyrics_wrap_rows(
-                                        &lyrics_parts(line, None),
-                                        plain_size,
-                                        wrap_width,
-                                        window,
-                                    )
-                                    .filter(|plan| !plan.text.is_empty())
-                                    .map_or_else(
-                                        || vec![SharedString::from(line.to_owned())],
-                                        |plan| plan.text,
-                                    )
-                                })
-                                .collect::<Vec<_>>()
-                        });
-                        vec![
-                            div()
-                                .id("plain-lyrics")
-                                .role(Role::Paragraph)
-                                .aria_label(SharedString::from(text.clone()))
-                                .w_full()
-                                .px(verse_pad)
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .text_size(plain_size)
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.foreground)
-                                .when(sung.mirrored, |this| this.text_right())
-                                .map(|this| match (&rows, romanized.is_some()) {
-                                    (None, false) => this.child(SharedString::from(text.clone())),
-                                    _ => this.children(text.lines().enumerate().map(
-                                        |(index, line)| {
-                                            let spoken = match &rows {
-                                                Some(rows) => fixed_lyrics_lane(
-                                                    &rows[index],
-                                                    Voice::Lead,
-                                                    &sung,
-                                                ),
-                                                None => {
-                                                    div().child(SharedString::from(line.to_owned()))
-                                                }
-                                            };
-                                            div().flex().flex_col().child(spoken).when_some(
-                                                romanized_lines
-                                                    .get(index)
-                                                    .filter(|line| !line.is_empty()),
-                                                |this, line| {
-                                                    this.child(
-                                                        romanized_lyrics_lane(
-                                                            (*line).to_owned(),
-                                                            lane_size,
-                                                            &theme,
+                            ]
+                        } else {
+                            // gpui wraps text by assuming each glyph sits right of the one before it,
+                            // which right-to-left text breaks, so such lyrics are wrapped here
+                            let rows = has_right_to_left(text).then(|| {
+                                text.lines()
+                                    .map(|line| {
+                                        lyrics_wrap_rows(
+                                            &lyrics_parts(line, None),
+                                            plain_size,
+                                            wrap_width,
+                                            window,
+                                        )
+                                        .filter(|plan| !plan.text.is_empty())
+                                        .map_or_else(
+                                            || vec![SharedString::from(line.to_owned())],
+                                            |plan| plan.text,
+                                        )
+                                    })
+                                    .collect::<Vec<_>>()
+                            });
+                            vec![
+                                div()
+                                    .id("plain-lyrics")
+                                    .role(Role::Paragraph)
+                                    .aria_label(SharedString::from(text.clone()))
+                                    .w_full()
+                                    .px(verse_pad)
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .text_size(plain_size)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.foreground)
+                                    .when(sung.mirrored, |this| this.text_right())
+                                    .map(|this| match (&rows, romanized.is_some()) {
+                                        (None, false) => {
+                                            this.child(SharedString::from(text.clone()))
+                                        }
+                                        _ => this.children(text.lines().enumerate().map(
+                                            |(index, line)| {
+                                                let spoken = match &rows {
+                                                    Some(rows) => fixed_lyrics_lane(
+                                                        &rows[index],
+                                                        Voice::Lead,
+                                                        &sung,
+                                                    ),
+                                                    None => div()
+                                                        .child(SharedString::from(line.to_owned())),
+                                                };
+                                                div().flex().flex_col().child(spoken).when_some(
+                                                    romanized_lines
+                                                        .get(index)
+                                                        .filter(|line| !line.is_empty()),
+                                                    |this, line| {
+                                                        this.child(
+                                                            romanized_lyrics_lane(
+                                                                (*line).to_owned(),
+                                                                lane_size,
+                                                                &theme,
+                                                            )
+                                                            .font_weight(FontWeight::NORMAL),
                                                         )
-                                                        .font_weight(FontWeight::NORMAL),
-                                                    )
-                                                },
-                                            )
-                                        },
-                                    )),
-                                })
-                                .into_any_element(),
-                        ]
+                                                    },
+                                                )
+                                            },
+                                        )),
+                                    })
+                                    .into_any_element(),
+                            ]
+                        }
                     }
                     _ => vec![wordless("lyrics-missing", "icons/mic-off.svg")],
                 }
