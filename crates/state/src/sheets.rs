@@ -61,6 +61,10 @@ impl Sheets {
         Self { cache }
     }
 
+    pub(crate) fn cache(&self) -> &storage::Cache {
+        &self.cache
+    }
+
     /// The hits stored for `key` and the services that answered, limited to the sources in
     /// `known`. `None` when nothing is stored.
     pub(crate) fn get(

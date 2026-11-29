@@ -57,6 +57,8 @@ use jiff::fmt::temporal::DateTimeParser;
 
 pub use audio::Meter;
 pub use equalizer::Equalizer;
+pub use lyrics::code::{CodeDialect, CodeLine, CodeOrigin, CodeSheet, CodeToken, TokenRole};
+pub use lyrics::code_ai::{AiConfig, AiPreset, RateLimited};
 pub use lyrics::{
     LyricsSaveFormat, format_lyrics, titles_alike, to_enhanced_lrc, to_krc, to_standard_lrc,
 };

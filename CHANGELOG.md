@@ -7,6 +7,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.3.3] - 2026-11-29
+
+### Added
+
+- Added **Code style lyrics** (`Settings → Lyrics → Code style lyrics`) converting both local and streaming lyrics into syntax-highlighted **TypeScript (`.ts`)** or **Rust (`.rs`)** expressions with bundled `JetBrains Mono` typography and 3-tier contrast hierarchy (bright active words, muted syntax keywords, dimmed delimiters).
+- Added instant zero-latency offline rule-based rewriting as the default engine alongside an optional user-supplied OpenAI-compatible **AI rewriter** configuration modal (Gemini, Groq, OpenRouter, OpenAI, Ollama Local, Custom) stored privately with persistent SQLite caching (`cache.sqlite` `lyrics_code`), `2.5s` active debounce, and automatic `429` rate-limit fallback.
+- Added MusicBrainz track identification support for teal.fm scrobbles (`#1814`).
+
+### Changed & Fixed
+
+- Removed redundant table delegate rebuilds during column sorting and avoided cloning album/playlist track vectors on detail page renders (`#1837`).
+- Allowed skipping to the next track under Repeat All when advancing past the final track of the queue (`#1836`).
+
 ## [2.3.2] - 2026-11-28
 
 ### Added

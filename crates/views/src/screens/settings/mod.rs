@@ -14,8 +14,8 @@ use input::SEARCH_CONTEXT;
 use music::SignInPrompt;
 use router::{Destination, SettingsPage, SettingsTab, navigate};
 use state::{
-    AppSettings, Drm, Equalizer, Io, Outputs, Playback, Scan, Scrobbling, Session, SessionState,
-    Sleep, Soloist, Sonora, Updates,
+    AiPreset, AppSettings, CodeDialect, Drm, Equalizer, Io, Lyrics, Outputs, Playback, Scan,
+    Scrobbling, Session, SessionState, Sleep, Soloist, Sonora, Updates,
 };
 use ui::{
     Activate, ActiveTheme as _, Card, Cascade, Deck, Dismiss, Dropdown, Input, Lazy, Popovers,
@@ -110,6 +110,9 @@ enum Slot {
     Karaoke,
     BlurLyrics,
     ScrollPlainLyrics,
+    CodeLyrics,
+    CodeDialect,
+    CodeAi,
     Romanized,
     PanelLyricsSize,
     FullscreenLyricsSize,
@@ -320,6 +323,15 @@ pub struct SettingsView {
     sessions_server: Entity<Input>,
     /// The service whose link dialog is open, by slug.
     scrobble_prompt: Option<&'static str>,
+    lyrics: Entity<Lyrics>,
+    code_ai_prompt: bool,
+    code_ai_preset: AiPreset,
+    code_ai_url: Entity<Input>,
+    code_ai_key: Entity<Input>,
+    code_ai_model: Entity<Input>,
+    code_ai_testing: bool,
+    code_ai_test_task: Option<Task<()>>,
+    code_ai_feedback: Option<(bool, SharedString)>,
     /// The provider whose sign-in choice is up, by slug and name.
     sign_in_for: Option<(&'static str, &'static str)>,
     /// Holds the key focus while a dialog is up, so escape reaches the page and closes it,
@@ -374,6 +386,7 @@ impl SettingsView {
         let scrobbling = Sonora::global(cx).scrobbling.clone();
         let drm = Sonora::global(cx).drm.clone();
         let equalizer = Sonora::global(cx).equalizer.clone();
+        let lyrics = Sonora::global(cx).lyrics.clone();
         let outputs = Sonora::global(cx).outputs.clone();
         let soloist = Sonora::global(cx).soloist.clone();
         let updates = Sonora::global(cx).updates.clone();
@@ -384,6 +397,7 @@ impl SettingsView {
             .detach();
         cx.observe(&equalizer, |this, _, cx| this.remeasure(cx))
             .detach();
+        cx.observe(&lyrics, |_, _, cx| cx.notify()).detach();
         cx.observe(&outputs, |this, _, cx| this.remeasure(cx))
             .detach();
         cx.observe(&session, |this, _, cx| this.remeasure(cx))
@@ -489,6 +503,12 @@ impl SettingsView {
         let popovers = Popovers::default();
         let output_picker = cx.new(|cx| OutputPicker::new(outputs.clone(), popovers.clone(), cx));
         let previews = preview::Previews::new(cx);
+        let code_ai_url = cx.new(|cx| Input::new("settings-code-ai-url", cx));
+        let code_ai_key = cx.new(|cx| Input::new("common-api-key", cx));
+        let code_ai_model = cx.new(|cx| Input::new("settings-code-ai-model", cx));
+        cx.observe(&code_ai_url, |_, _, cx| cx.notify()).detach();
+        cx.observe(&code_ai_key, |_, _, cx| cx.notify()).detach();
+        cx.observe(&code_ai_model, |_, _, cx| cx.notify()).detach();
 
         let selected_library = session.read(cx).library();
         Self {
@@ -546,6 +566,15 @@ impl SettingsView {
             connect_name,
             sessions_server,
             scrobble_prompt: None,
+            lyrics,
+            code_ai_prompt: false,
+            code_ai_preset: AiPreset::default(),
+            code_ai_url,
+            code_ai_key,
+            code_ai_model,
+            code_ai_testing: false,
+            code_ai_test_task: None,
+            code_ai_feedback: None,
             languages,
             typefaces,
             typeface_faced: RefCell::new(HashSet::new()),
@@ -1095,6 +1124,15 @@ impl SettingsView {
                 t!("settings-scroll-plain-lyrics"),
                 t!("settings-scroll-plain-lyrics-detail"),
             ),
+            Slot::CodeLyrics => (
+                t!("settings-code-lyrics"),
+                t!("settings-code-lyrics-detail"),
+            ),
+            Slot::CodeDialect => (
+                t!("settings-code-dialect"),
+                t!("settings-code-dialect-detail"),
+            ),
+            Slot::CodeAi => (t!("settings-code-ai"), t!("settings-code-ai-detail")),
             Slot::Font => (
                 t!("settings-typeface"),
                 format!(
@@ -1352,6 +1390,9 @@ impl SettingsView {
             Slot::FullscreenLyricsSize => self.fullscreen_lyrics_size_row(cx),
             Slot::BlurLyrics => self.blur_lyrics_row(cx),
             Slot::ScrollPlainLyrics => self.scroll_plain_lyrics_row(cx),
+            Slot::CodeLyrics => self.code_lyrics_row(cx),
+            Slot::CodeDialect => self.code_dialect_row(cx),
+            Slot::CodeAi => self.code_ai_row(cx),
             Slot::Font => self.font_row(cx),
             Slot::Motion => self.motion_row(cx),
             Slot::Pace => self.pace_row(cx),
@@ -1908,6 +1949,7 @@ impl Render for SettingsView {
         let dialog = taken
             || sign_in_for.is_some()
             || self.scrobble_prompt.is_some()
+            || self.code_ai_prompt
             || theme_delete.is_some()
             || self.library_picker;
         match (dialog, self.grabbed) {
@@ -1977,6 +2019,9 @@ impl Render for SettingsView {
         })
         .when_some(self.scrobble_prompt, |this, service| {
             this.child(self.scrobble_modal(service, cx).into_any_element())
+        })
+        .when(self.code_ai_prompt, |this| {
+            this.child(self.code_ai_modal(cx).into_any_element())
         })
         .when_some(sign_in_for, |this, (slug, provider)| {
             this.child(self.sign_in_prompt(slug, provider, cx).into_any_element())

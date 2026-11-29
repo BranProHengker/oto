@@ -1,15 +1,16 @@
 use gpui::accesskit::Role;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Context, DragMoveEvent, Pixels, Point, Render, SharedString, Window, div,
+    AnyElement, App, Context, DragMoveEvent, FontWeight, Pixels, Point, Render, SharedString,
+    Window, div, px,
 };
 use i18n::t;
 use music::{LyricsSaveFormat, WritingSystem};
 use router::{Destination, SettingsPage, navigate};
-use state::{AppSettings, LYRICS_SOURCES};
+use state::{AiConfig, AiPreset, AppSettings, CodeDialect, LYRICS_SOURCES};
 use ui::{
-    ActiveTheme as _, Button, Ghost, MAX_LYRICS_SCALE, MIN_LYRICS_SCALE, MenuItem, Picker, Switch,
-    drop_gap, drop_marker, grip, tabular,
+    ActiveTheme as _, Button, Form, Ghost, MAX_LYRICS_SCALE, MIN_LYRICS_SCALE, MenuItem, Modal,
+    Picker, Switch, Text, drop_gap, drop_marker, grip, tabular,
 };
 
 use super::rows::{drill, segmented};
@@ -31,15 +32,23 @@ impl SettingsView {
         if !self.settings.read(cx).lyrics_enabled() {
             return groups;
         }
-        groups.push(Group::new("settings-group-display").rows([
+        let mut display = vec![
             Slot::LyricsPreset,
             Slot::Karaoke,
             Slot::BlurLyrics,
             Slot::ScrollPlainLyrics,
+            Slot::CodeLyrics,
+        ];
+        if self.settings.read(cx).code_lyrics() {
+            display.push(Slot::CodeDialect);
+            display.push(Slot::CodeAi);
+        }
+        display.extend([
             Slot::Romanized,
             Slot::PanelLyricsSize,
             Slot::FullscreenLyricsSize,
-        ]));
+        ]);
+        groups.push(Group::new("settings-group-display").rows(display));
         groups.push(Group::new("settings-group-sources").rows([
             Slot::LyricsSources,
             Slot::LyricsForLocal,
@@ -500,6 +509,284 @@ impl SettingsView {
             );
 
         self.row(t!("settings-romanized-lyrics"), action.into_any_element())
+    }
+
+    pub(super) fn code_lyrics_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        let on = self.settings.read(cx).code_lyrics();
+
+        self.row(
+            t!("settings-code-lyrics"),
+            Switch::new("code-lyrics-enabled", on)
+                .name(t!("settings-code-lyrics"))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.settings
+                        .update(cx, |settings, cx| settings.set_code_lyrics(!on, cx));
+                }))
+                .into_any_element(),
+        )
+    }
+
+    pub(super) fn code_dialect_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        let current = self.settings.read(cx).code_lyrics_dialect();
+        let choices = segmented(
+            "code-lyrics-dialect",
+            CodeDialect::ALL.map(|dialect| (dialect, i18n::lookup(dialect.key(), None))),
+            current,
+            cx.listener(|this, dialect: &CodeDialect, _, cx| {
+                let dialect = *dialect;
+                this.settings.update(cx, |settings, cx| {
+                    settings.set_code_lyrics_dialect(dialect, cx);
+                });
+                cx.notify();
+            }),
+        );
+
+        self.row(t!("settings-code-dialect"), choices.into_any_element())
+    }
+
+    pub(super) fn code_ai_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = *cx.theme();
+        let lyrics = self.lyrics.read(cx);
+        let config = lyrics.ai_config();
+        let rate_limited = lyrics.code_rate_limited();
+        let status: SharedString = if rate_limited {
+            t!("settings-code-ai-cooldown")
+        } else if config.is_configured() {
+            let provider = i18n::lookup(config.preset.key(), None);
+            if !config.preset.needs_key() {
+                t!("settings-code-ai-local", model = config.model.as_str())
+            } else {
+                t!(
+                    "settings-code-ai-ready",
+                    provider = provider.as_ref(),
+                    model = config.model.as_str()
+                )
+            }
+        } else {
+            t!("settings-code-ai-offline")
+        };
+
+        let control = div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .child(
+                div()
+                    .text_size(theme.text(Text::Body))
+                    .text_color(if rate_limited {
+                        theme.status_warning
+                    } else {
+                        theme.muted_foreground
+                    })
+                    .child(status),
+            )
+            .child(
+                Button::new("code-ai-configure")
+                    .outline()
+                    .small()
+                    .label(t!("settings-code-ai-configure"))
+                    .on_click(cx.listener(|this, _, _, cx| this.open_code_ai(cx))),
+            );
+
+        self.row(t!("settings-code-ai"), control.into_any_element())
+    }
+
+    pub(super) fn open_code_ai(&mut self, cx: &mut Context<Self>) {
+        let config = self.lyrics.read(cx).ai_config().clone();
+        self.code_ai_preset = config.preset;
+        self.code_ai_url
+            .update(cx, |input, cx| input.set_text(config.base_url, cx));
+        self.code_ai_key.update(cx, |input, cx| {
+            input.set_masked(true, cx);
+            input.set_text(config.api_key, cx);
+        });
+        self.code_ai_model
+            .update(cx, |input, cx| input.set_text(config.model, cx));
+        self.code_ai_testing = false;
+        self.code_ai_test_task = None;
+        self.code_ai_feedback = None;
+        self.code_ai_prompt = true;
+        cx.notify();
+    }
+
+    pub(super) fn close_code_ai(&mut self, cx: &mut Context<Self>) {
+        self.code_ai_prompt = false;
+        self.code_ai_testing = false;
+        self.code_ai_test_task = None;
+        self.code_ai_feedback = None;
+        cx.notify();
+    }
+
+    fn select_code_ai_preset(&mut self, preset: AiPreset, cx: &mut Context<Self>) {
+        self.code_ai_preset = preset;
+        if !preset.default_url().is_empty() {
+            self.code_ai_url
+                .update(cx, |input, cx| input.set_text(preset.default_url(), cx));
+        }
+        if !preset.default_model().is_empty() {
+            self.code_ai_model
+                .update(cx, |input, cx| input.set_text(preset.default_model(), cx));
+        }
+        self.code_ai_feedback = None;
+        cx.notify();
+    }
+
+    fn code_ai_draft(&self, cx: &App) -> AiConfig {
+        AiConfig {
+            preset: self.code_ai_preset,
+            base_url: self.code_ai_url.read(cx).text().trim().to_owned(),
+            api_key: if self.code_ai_preset.needs_key() {
+                self.code_ai_key.read(cx).text().trim().to_owned()
+            } else {
+                String::new()
+            },
+            model: self.code_ai_model.read(cx).text().trim().to_owned(),
+        }
+    }
+
+    fn save_code_ai(&mut self, cx: &mut Context<Self>) {
+        let config = self.code_ai_draft(cx);
+        if !config.is_configured() {
+            return;
+        }
+        match self
+            .lyrics
+            .update(cx, |lyrics, cx| lyrics.save_ai_config(config, cx))
+        {
+            Ok(()) => self.close_code_ai(cx),
+            Err(error) => {
+                self.code_ai_feedback = Some((false, SharedString::from(format!("{error}"))));
+                cx.notify();
+            }
+        }
+    }
+
+    fn clear_code_ai(&mut self, cx: &mut Context<Self>) {
+        self.lyrics
+            .update(cx, |lyrics, cx| lyrics.clear_ai_config(cx));
+        self.close_code_ai(cx);
+    }
+
+    fn test_code_ai(&mut self, cx: &mut Context<Self>) {
+        let config = self.code_ai_draft(cx);
+        if self.code_ai_testing || !config.is_configured() {
+            return;
+        }
+        self.code_ai_testing = true;
+        self.code_ai_feedback = None;
+        let task = self.lyrics.read(cx).test_ai_config(config, cx);
+        self.code_ai_test_task = Some(cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.code_ai_testing = false;
+                this.code_ai_test_task = None;
+                this.code_ai_feedback = Some(match result {
+                    Ok(()) => (true, t!("settings-code-ai-test-ok")),
+                    Err(error) => (
+                        false,
+                        t!("settings-code-ai-test-failed", reason = error.to_string()),
+                    ),
+                });
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    pub(super) fn code_ai_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = *cx.theme();
+        let configured = self.lyrics.read(cx).ai_config().is_configured();
+        let draft_ready = self.code_ai_draft(cx).is_configured();
+        let preset = self.code_ai_preset;
+
+        let picker = Picker::new(
+            "code-ai-preset",
+            &self.popovers,
+            i18n::lookup(preset.key(), None),
+        )
+        .width(Picker::WIDE)
+        .items(AiPreset::ALL.map(|item| {
+            MenuItem::new(item.id(), i18n::lookup(item.key(), None))
+                .selected(item == preset)
+                .on_click(cx.listener(move |this, _, _, cx| this.select_code_ai_preset(item, cx)))
+        }));
+
+        let preset_field = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .text_size(theme.text(Text::Body))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.foreground)
+                    .child(t!("settings-code-ai-provider")),
+            )
+            .child(picker);
+
+        let mut form = Form::new("settings-code-ai-form")
+            .child(preset_field)
+            .field(ui::Field::new(&self.code_ai_url, cx).label(t!("settings-code-ai-url")));
+        if preset.needs_key() {
+            form = form.field(ui::Field::new(&self.code_ai_key, cx).label(t!("common-api-key")));
+        }
+        form = form
+            .field(ui::Field::new(&self.code_ai_model, cx).label(t!("settings-code-ai-model")))
+            .on_submit(cx.listener(|this, _, _, cx| this.save_code_ai(cx)))
+            .on_dismiss(cx.listener(|this, _, _, cx| this.close_code_ai(cx)));
+
+        if let Some((ok, message)) = self.code_ai_feedback.clone() {
+            form = form.child(
+                div()
+                    .text_size(theme.text(Text::Body))
+                    .text_color(if ok {
+                        theme.status_success
+                    } else {
+                        theme.danger
+                    })
+                    .child(message),
+            );
+        }
+
+        let test_label = if self.code_ai_testing {
+            t!("settings-code-ai-testing")
+        } else {
+            t!("settings-code-ai-test")
+        };
+
+        Modal::new("settings-code-ai-prompt", t!("settings-code-ai-title"))
+            .w(px(560.))
+            .detail(t!("settings-code-ai-note"))
+            .child(form)
+            .when(configured, |this| {
+                this.action(
+                    Button::new("settings-code-ai-clear")
+                        .ghost()
+                        .label(t!("common-clear"))
+                        .on_click(cx.listener(|this, _, _, cx| this.clear_code_ai(cx))),
+                )
+            })
+            .action(
+                Button::new("settings-code-ai-test")
+                    .outline()
+                    .label(test_label)
+                    .disabled(self.code_ai_testing || !draft_ready)
+                    .on_click(cx.listener(|this, _, _, cx| this.test_code_ai(cx))),
+            )
+            .action(
+                Button::new("settings-code-ai-cancel")
+                    .ghost()
+                    .label(t!("common-cancel"))
+                    .on_click(cx.listener(|this, _, _, cx| this.close_code_ai(cx))),
+            )
+            .action(
+                Button::new("settings-code-ai-save")
+                    .primary()
+                    .label(t!("common-save"))
+                    .disabled(!draft_ready)
+                    .on_click(cx.listener(|this, _, _, cx| this.save_code_ai(cx))),
+            )
+            .on_dismiss(cx.listener(|this, _, _, cx| this.close_code_ai(cx)))
     }
 }
 

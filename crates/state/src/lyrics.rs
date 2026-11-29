@@ -1,9 +1,11 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui::{Context, Entity, Task};
 use music::lyrics::LOCAL;
+use music::lyrics::code::{self, CodeDialect, CodeLine, CodeOrigin};
+use music::lyrics::code_ai::{self, AiConfig, RateLimited};
 use music::{Lyrics as Sheet, LyricsHit, LyricsProvider, LyricsQuery, Track, TrackKey};
 use tokio::task::JoinSet;
 
@@ -21,6 +23,18 @@ pub enum LyricsState {
 }
 
 const SAVE_DELAY: Duration = Duration::from_millis(800);
+const CODE_AI_DEBOUNCE: Duration = Duration::from_millis(2500);
+const CODE_AI_COOLDOWN: Duration = Duration::from_secs(300);
+const CODE_CACHE_CAPACITY: usize = 200;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActiveCodeSheet {
+    track_key: String,
+    fingerprint: u64,
+    pub dialect: CodeDialect,
+    pub origin: CodeOrigin,
+    pub lines: Arc<[CodeLine]>,
+}
 
 /// How many tracks keep their answer in memory. The rest are read back from the cache database,
 /// so this only has to cover the track playing, the next one and a few just played.
@@ -55,6 +69,11 @@ pub struct Lyrics {
     save: Option<Task<()>>,
     /// File revision (mtime) of the local lyrics source to enable realtime hot-reload.
     local_revision: Option<u64>,
+    code_sheet: Option<ActiveCodeSheet>,
+    code_task: Option<Task<()>>,
+    code_job: Option<(String, CodeDialect, u64)>,
+    code_cooldown_until: Option<Instant>,
+    ai_config: AiConfig,
     /// Moves the old lyrics.json into the cache database, once.
     _migration: Task<()>,
 }
@@ -83,6 +102,7 @@ impl Lyrics {
         .detach();
         cx.observe(&queue, |this, _, cx| this.prefetch(cx)).detach();
         cx.observe(&settings, |this, settings, cx| {
+            this.sync_code_settings(cx);
             let settings = settings.read(cx);
             let enabled = settings.lyrics_providers();
             let priority = settings.lyrics_provider_priority();
@@ -105,6 +125,7 @@ impl Lyrics {
         let migration = cx
             .background_executor()
             .spawn(async move { moving.migrate() });
+        let ai_config = code_ai::load();
         Self {
             state: LyricsState::Idle,
             hits: Vec::new(),
@@ -129,6 +150,11 @@ impl Lyrics {
             ahead_of: None,
             save: None,
             local_revision: None,
+            code_sheet: None,
+            code_task: None,
+            code_job: None,
+            code_cooldown_until: None,
+            ai_config,
             _migration: migration,
         }
     }
@@ -172,6 +198,69 @@ impl Lyrics {
         self.chosen = index;
         self.picked = true;
         self.revision = self.revision.wrapping_add(1);
+        self.refresh_code_sheet(cx);
+        cx.notify();
+    }
+
+    pub fn code_sheet(&self) -> Option<&ActiveCodeSheet> {
+        self.code_sheet.as_ref()
+    }
+
+    pub fn code_rate_limited(&self) -> bool {
+        self.code_cooldown_until
+            .is_some_and(|until| Instant::now() < until)
+    }
+
+    pub fn ai_config(&self) -> &AiConfig {
+        &self.ai_config
+    }
+
+    pub fn save_ai_config(
+        &mut self,
+        config: AiConfig,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<()> {
+        code_ai::store(&config)?;
+        self.ai_config = config;
+        self.code_cooldown_until = None;
+        self.code_sheet = None;
+        self.code_job = None;
+        self.code_task = None;
+        self.refresh_code_sheet(cx);
+        cx.notify();
+        Ok(())
+    }
+
+    pub fn clear_ai_config(&mut self, cx: &mut Context<Self>) {
+        code_ai::forget();
+        self.ai_config = AiConfig::default();
+        self.code_cooldown_until = None;
+        self.code_sheet = None;
+        self.code_job = None;
+        self.code_task = None;
+        self.refresh_code_sheet(cx);
+        cx.notify();
+    }
+
+    pub fn test_ai_config(&self, config: AiConfig, cx: &App) -> Task<anyhow::Result<()>> {
+        let task = self
+            .io
+            .spawn(async move { code_ai::test_connection(&config).await });
+        cx.background_executor().spawn(async move {
+            task.await
+                .map_err(|error| anyhow::anyhow!("ai test task failed: {error}"))?
+        })
+    }
+
+    pub fn clear_code_cache(&mut self, cx: &mut Context<Self>) {
+        let cache = self.store.cache().clone();
+        self.io.spawn(async move {
+            let _ = tokio::task::spawn_blocking(move || cache.clear_code_lyrics()).await;
+        });
+        self.code_sheet = None;
+        self.code_job = None;
+        self.code_task = None;
+        self.refresh_code_sheet(cx);
         cx.notify();
     }
 
@@ -314,6 +403,7 @@ impl Lyrics {
                 let instrumental = music::lyrics::instrumental(&ranking, &this.hits);
                 this.state = state_for(&this.hits, instrumental);
                 this.revision = this.revision.wrapping_add(1);
+                this.refresh_code_sheet(cx);
                 cx.notify();
             })
             .ok();
@@ -341,6 +431,7 @@ impl Lyrics {
             self.chosen = 0;
         }
         self.state = state_for(&self.hits, instrumental);
+        self.refresh_code_sheet(cx);
         cx.notify();
         self.prefetch(cx);
     }
@@ -450,6 +541,9 @@ impl Lyrics {
         self.settled = false;
         self.revision = self.revision.wrapping_add(1);
         self.state = LyricsState::Idle;
+        self.code_sheet = None;
+        self.code_task = None;
+        self.code_job = None;
         cx.notify();
     }
 
@@ -653,6 +747,7 @@ impl Lyrics {
         if !self.hits.is_empty() {
             self.state = LyricsState::Ready;
         }
+        self.refresh_code_sheet(cx);
         cx.notify();
     }
 
@@ -722,6 +817,7 @@ impl Lyrics {
             self.pin(ranked, displayed);
             self.state = state_for(&self.hits, instrumental);
         }
+        self.refresh_code_sheet(cx);
         cx.notify();
         self.prefetch(cx);
     }
@@ -740,6 +836,232 @@ impl Lyrics {
         if before.as_ref() != self.current().map(|hit| &hit.lyrics) {
             self.revision = self.revision.wrapping_add(1);
         }
+    }
+
+    fn sync_code_settings(&mut self, cx: &mut Context<Self>) {
+        let enabled = self.settings.read(cx).code_lyrics();
+        let dialect = self.settings.read(cx).code_lyrics_dialect();
+        let matches = self
+            .code_sheet
+            .as_ref()
+            .is_some_and(|sheet| sheet.dialect == dialect);
+        if !enabled || !matches {
+            self.refresh_code_sheet(cx);
+        }
+    }
+
+    fn refresh_code_sheet(&mut self, cx: &mut Context<Self>) {
+        let (enabled, dialect) = {
+            let settings = self.settings.read(cx);
+            (settings.code_lyrics(), settings.code_lyrics_dialect())
+        };
+        if !enabled || self.state != LyricsState::Ready {
+            self.code_sheet = None;
+            self.code_task = None;
+            self.code_job = None;
+            return;
+        }
+        let (Some(id), Some(hit)) = (self.following.clone(), self.current().cloned()) else {
+            self.code_sheet = None;
+            self.code_task = None;
+            self.code_job = None;
+            return;
+        };
+
+        let (lines, backing) = extract_source_lines(&hit.lyrics);
+        if lines.is_empty() {
+            self.code_sheet = None;
+            self.code_task = None;
+            self.code_job = None;
+            return;
+        }
+
+        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let fp = code::fingerprint(&refs);
+        let key = self.key(&id, cx);
+
+        if let Some(existing) = &self.code_sheet
+            && existing.track_key == key
+            && existing.dialect == dialect
+            && existing.fingerprint == fp
+        {
+            return;
+        }
+
+        let heuristic = code::rewrite_heuristic(&refs, &backing, dialect);
+        self.code_sheet = Some(ActiveCodeSheet {
+            track_key: key.clone(),
+            fingerprint: fp,
+            dialect,
+            origin: CodeOrigin::RuleBased,
+            lines: Arc::from(heuristic.lines),
+        });
+
+        let job = (key.clone(), dialect, fp);
+        if self.code_job.as_ref() == Some(&job) {
+            return;
+        }
+        self.code_job = Some(job.clone());
+
+        let cache = self.store.cache().clone();
+        let io = self.io.clone();
+        let config = self.ai_config.clone();
+        let cooldown = self.code_cooldown_until;
+        let track_title = hit.title.clone();
+        let track_artist = hit.artist.clone();
+
+        self.code_task = Some(cx.spawn(async move |this, cx| {
+            let read_cache = cache.clone();
+            let cache_key = key.clone();
+            let cached = io
+                .spawn(async move {
+                    tokio::task::spawn_blocking(move || {
+                        read_cache.code_lyrics(&cache_key, dialect.id(), fp)
+                    })
+                    .await
+                    .ok()
+                    .and_then(|res| res.ok())
+                    .flatten()
+                })
+                .await
+                .ok()
+                .flatten();
+
+            if let Some(json) = cached
+                && let Ok(cached_lines) = serde_json::from_str::<Vec<String>>(&json)
+                && cached_lines.len() == lines.len()
+            {
+                let tokens = code::tokenize_lines(&cached_lines, dialect, &backing);
+                let _ = this.update(cx, |this, cx| {
+                    if this.code_job.as_ref() == Some(&job) {
+                        this.code_sheet = Some(ActiveCodeSheet {
+                            track_key: key,
+                            fingerprint: fp,
+                            dialect,
+                            origin: CodeOrigin::Ai,
+                            lines: Arc::from(tokens),
+                        });
+                        this.code_job = None;
+                        this.code_task = None;
+                        cx.notify();
+                    }
+                });
+                return;
+            }
+
+            if !config.is_configured() || cooldown.is_some_and(|until| Instant::now() < until) {
+                let _ = this.update(cx, |this, _| {
+                    if this.code_job.as_ref() == Some(&job) {
+                        this.code_job = None;
+                        this.code_task = None;
+                    }
+                });
+                return;
+            }
+
+            let _ = io
+                .spawn(async move {
+                    tokio::time::sleep(CODE_AI_DEBOUNCE).await;
+                })
+                .await;
+
+            let still_active = this
+                .update(cx, |this, _| this.code_job.as_ref() == Some(&job))
+                .unwrap_or(false);
+            if !still_active {
+                return;
+            }
+
+            let ai_lines_owned = lines.clone();
+            let ai_backing = backing.clone();
+            let ai_res = io
+                .spawn(async move {
+                    let refs: Vec<&str> = ai_lines_owned.iter().map(String::as_str).collect();
+                    code_ai::rewrite(
+                        &config,
+                        &track_title,
+                        &track_artist,
+                        &refs,
+                        &ai_backing,
+                        dialect,
+                    )
+                    .await
+                })
+                .await;
+
+            let answer = match ai_res {
+                Ok(res) => res,
+                Err(error) => {
+                    log::warn!("code-ai: worker join error: {error}");
+                    let _ = this.update(cx, |this, _| {
+                        if this.code_job.as_ref() == Some(&job) {
+                            this.code_job = None;
+                            this.code_task = None;
+                        }
+                    });
+                    return;
+                }
+            };
+
+            match answer {
+                Ok(rewritten) => {
+                    let tokens = code::tokenize_lines(&rewritten, dialect, &backing);
+                    if let Ok(encoded) = serde_json::to_string(&rewritten) {
+                        let save_cache = cache.clone();
+                        let save_key = key.clone();
+                        let stored_at = SystemTime::now()
+                            .duration_since(UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .as_secs() as i64;
+                        io.spawn(async move {
+                            let _ = tokio::task::spawn_blocking(move || {
+                                save_cache.keep_code_lyrics(
+                                    &save_key,
+                                    dialect.id(),
+                                    fp,
+                                    stored_at,
+                                    &encoded,
+                                    CODE_CACHE_CAPACITY,
+                                )
+                            })
+                            .await;
+                        });
+                    }
+                    let _ = this.update(cx, |this, cx| {
+                        if this.code_job.as_ref() == Some(&job) {
+                            this.code_sheet = Some(ActiveCodeSheet {
+                                track_key: key,
+                                fingerprint: fp,
+                                dialect,
+                                origin: CodeOrigin::Ai,
+                                lines: Arc::from(tokens),
+                            });
+                            this.code_job = None;
+                            this.code_task = None;
+                            cx.notify();
+                        }
+                    });
+                }
+                Err(error) => {
+                    let limited = RateLimited::in_error(&error);
+                    if limited {
+                        log::warn!("code-ai: rate limited, cooling down with offline heuristic");
+                    } else {
+                        log::warn!("code-ai: fallback to heuristic: {error:#}");
+                    }
+                    let _ = this.update(cx, |this, cx| {
+                        if limited {
+                            this.code_cooldown_until = Some(Instant::now() + CODE_AI_COOLDOWN);
+                        }
+                        if this.code_job.as_ref() == Some(&job) {
+                            this.code_job = None;
+                            this.code_task = None;
+                        }
+                        cx.notify();
+                    });
+                }
+            }
+        }));
     }
 
     /// Writes the unsaved answers once lookups have gone quiet for `SAVE_DELAY`. A write that
@@ -922,6 +1244,17 @@ async fn gather(
         }
     }
     Ok(answered)
+}
+
+/// Converts a sheet's primary lines into `(raw_text, is_counter_voice)` pairs preserving indices.
+fn extract_source_lines(lyrics: &Sheet) -> (Vec<String>, Vec<bool>) {
+    match lyrics {
+        Sheet::Synced { lines } => lines
+            .iter()
+            .map(|line| (line.text.clone(), line.voice.counter()))
+            .unzip(),
+        Sheet::Plain { text, .. } => text.lines().map(|line| (line.to_owned(), false)).unzip(),
+    }
 }
 
 fn primary_artist(artist: &str) -> Option<&str> {

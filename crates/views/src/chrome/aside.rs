@@ -13,7 +13,7 @@ use gpui::{
     Window, canvas, div, ease_in_out, px, relative, size, svg, uniform_list,
 };
 use i18n::t;
-use music::{Contributor, RadioSeed, Shape, Track, Voice};
+use music::{CodeLine, Contributor, RadioSeed, Shape, TokenRole, Track, Voice};
 use router::{Destination, LibraryTab, Link as _};
 use state::{
     AppSettings, Lyrics, LyricsPreset, LyricsState, Network, Playback, PlaybackState, Queue,
@@ -119,6 +119,9 @@ const KARAOKE_FRAME: std::time::Duration =
 const SWEEP_STRETCH: f32 = 1.4;
 const SWEPT: f32 = 0.98;
 const LANDING: f32 = 0.2;
+// Monospace face & scale when code-style lyrics mode is enabled.
+const CODE_FONT: &str = "JetBrains Mono";
+const CODE_SCALE: f32 = 0.86;
 // what a lane row actually takes, plus the gaps between lanes
 const LANE_GAP_REM: f32 = 0.25;
 const LANE_SLACK: f32 = 0.25;
@@ -1336,6 +1339,12 @@ impl Aside {
         let following = (self.verse_of.as_deref() != lyrics.following())
             .then(|| lyrics.following().map(str::to_owned));
         let take = lyrics.revision();
+        let code_lines = self
+            .settings
+            .read(cx)
+            .code_lyrics()
+            .then(|| lyrics.code_sheet().map(|sheet| sheet.lines.clone()))
+            .flatten();
         let (karaoke_lyrics, romanization_scripts, lyrics_preset) = {
             let settings = self.settings.read(cx);
             (
@@ -1733,7 +1742,13 @@ impl Aside {
                         ..sung
                     };
 
-                    let is_ruby = romanization_style == RomanizationStyle::Ruby
+                    let next_start = lines.get(index + 1).map(|next| next.start);
+                    let code_line = code_lines.as_ref().and_then(|all| all.get(index));
+                    if code_line.is_some() && is_active && singing {
+                        self.keep_moving(window, cx);
+                    }
+                    let is_ruby = code_line.is_none()
+                        && romanization_style == RomanizationStyle::Ruby
                         && selected_romanization_tokens(&line.romanized, romanization_scripts)
                             .is_some();
                     let ruby_tokens = is_ruby
@@ -1742,9 +1757,26 @@ impl Aside {
                         })
                         .flatten();
 
-                    let primary = match (ruby_tokens, primary_karaoke, line.words.as_ref(), wrapped)
-                    {
-                        (Some(tokens), karaoke, _, _) => ruby_lyrics_lane(
+                    let primary = match (
+                        code_line,
+                        ruby_tokens,
+                        primary_karaoke,
+                        line.words.as_ref(),
+                        wrapped,
+                    ) {
+                        (Some(code_line), _, _, _, _) => code_lyrics_lane(
+                            code_line,
+                            line.start,
+                            line.sung_end().or(next_start),
+                            is_active,
+                            line_has_ended,
+                            singing,
+                            position,
+                            line.voice,
+                            &sung,
+                        )
+                        .into_any_element(),
+                        (None, Some(tokens), karaoke, _, _) => ruby_lyrics_lane(
                             tokens,
                             &line.text,
                             line.start,
@@ -1757,11 +1789,11 @@ impl Aside {
                             active,
                         )
                         .into_any_element(),
-                        (None, true, Some(words), Some(plan)) => karaoke_lane(
+                        (None, None, true, Some(words), Some(plan)) => karaoke_lane(
                             plan, line.start, words, position, verse, line.voice, &sung,
                         )
                         .into_any_element(),
-                        (None, _, _, Some(plan)) => {
+                        (None, None, _, _, Some(plan)) => {
                             fixed_lyrics_lane(&plan.text, line.voice, &sung).into_any_element()
                         }
                         _ => div()
@@ -1952,20 +1984,29 @@ impl Aside {
                         }))
                         .child(content);
 
+                    let row_size = if code_line.is_some() {
+                        target_line_size * CODE_SCALE
+                    } else {
+                        target_line_size
+                    };
+                    let row_active_size = if code_line.is_some() {
+                        active_size * CODE_SCALE
+                    } else {
+                        active_size
+                    };
                     let verse_line = verse_line
+                        .when(code_line.is_some(), |this| this.font_family(CODE_FONT))
                         .when(softness > 0., |this| this.opacity(1. - VEIL * softness))
                         .map(|this| match stepped(row_blur * softness) {
                             soft if soft > HAZE_LEAST => this.blur(soft),
                             _ => this,
                         });
                     let verse_line = match (growing, shrinking, is_active) {
-                        (_, true, false) => {
-                            verse_line.text_size(target_line_size).text_color(paint)
-                        }
+                        (_, true, false) => verse_line.text_size(row_size).text_color(paint),
                         (true, _, _) | (_, _, true) => {
-                            verse_line.text_size(active_size).text_color(paint)
+                            verse_line.text_size(row_active_size).text_color(paint)
                         }
-                        _ => verse_line.text_size(target_line_size),
+                        _ => verse_line.text_size(row_size),
                     };
                     let verse_line = verse_line.when(cascade_shift > px(0.0), |this| {
                         this.layer_translate(gpui::point(px(0.), cascade_shift))
@@ -1983,6 +2024,41 @@ impl Aside {
                             .as_deref()
                             .map_or_else(Vec::new, |text| text.lines().collect::<Vec<_>>());
                         let plain_size = (lane_size * PLAIN_LYRICS_GROWTH).round();
+                        if let Some(code_lines) = &code_lines {
+                            return vec![
+                                div()
+                                    .id("plain-lyrics")
+                                    .role(Role::Paragraph)
+                                    .aria_label(SharedString::from(text.clone()))
+                                    .w_full()
+                                    .px(verse_pad)
+                                    .flex()
+                                    .flex_col()
+                                    .gap_2()
+                                    .font_family(CODE_FONT)
+                                    .text_size(plain_size * CODE_SCALE)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.foreground)
+                                    .when(sung.mirrored, |this| this.text_right())
+                                    .children(code_lines.iter().enumerate().map(|(index, line)| {
+                                        let spoken = code_passive_line(line, &theme);
+                                        div().flex().flex_col().child(spoken).when_some(
+                                            romanized_lines.get(index).filter(|r| !r.is_empty()),
+                                            |this, r| {
+                                                this.child(
+                                                    romanized_lyrics_lane(
+                                                        (*r).to_owned(),
+                                                        lane_size,
+                                                        &theme,
+                                                    )
+                                                    .font_weight(FontWeight::NORMAL),
+                                                )
+                                            },
+                                        )
+                                    }))
+                                    .into_any_element(),
+                            ];
+                        }
                         // gpui wraps text by assuming each glyph sits right of the one before it,
                         // which right-to-left text breaks, so such lyrics are wrapped here
                         let rows = has_right_to_left(text).then(|| {
@@ -2862,6 +2938,313 @@ pub(crate) fn verse(
             soft if soft > HAZE_LEAST => this.blur(soft),
             _ => this,
         })
+}
+
+/// Renders a code-rewritten synced verse for static or animated previews using the exact
+/// 3-tier contrast hierarchy as [`Aside`].
+pub(crate) fn code_verse(
+    code: &CodeLine,
+    line: &music::LyricsLine,
+    next_start: Option<std::time::Duration>,
+    look: VerseLook,
+    position: std::time::Duration,
+    theme: &ui::Theme,
+) -> Div {
+    let ended = line_has_passed(line, position);
+    let mirrored = right_to_left(&line.text);
+    let (past_opacity, _, default_opacity) = match look.preset {
+        LyricsPreset::Plain => (0.30, 0.50, 0.40),
+        _ => (0.24, 0.50, 0.38),
+    };
+    let tint = match (look.active, ended) {
+        (true, _) => theme.foreground,
+        (false, true) => quiet(theme).opacity(past_opacity),
+        (false, false) => quiet(theme).opacity(default_opacity),
+    };
+    let sung = Sung {
+        karaoke: look.karaoke && effects(),
+        lane: look.lane,
+        scripts: look.scripts,
+        theme: *theme,
+        karaoke_tint: tint,
+        lift: 1.,
+        from: match hugs_end(line.voice, mirrored) {
+            true => gpui::point(1., 0.5),
+            false => gpui::point(0., 0.5),
+        },
+        mirrored,
+        preset: look.preset,
+    };
+    let active_size = match look.preset {
+        LyricsPreset::Plain => look.size,
+        LyricsPreset::Legacy => look.size * 1.04,
+        _ => look.size * 1.06,
+    } * CODE_SCALE;
+    let base_size = look.size * CODE_SCALE;
+    let haze = match effects() {
+        true => look.haze,
+        false => 0.,
+    };
+    let primary = code_lyrics_lane(
+        code,
+        line.start,
+        line.sung_end().or(next_start),
+        look.active,
+        ended,
+        true,
+        position,
+        line.voice,
+        &sung,
+    );
+
+    div()
+        .w_full()
+        .px(look.size * VERSE_SIDE_PADDING)
+        .py(look.size * VERSE_PADDING)
+        .font_family(CODE_FONT)
+        .text_size(match look.active {
+            true => active_size,
+            false => base_size,
+        })
+        .line_height(active_size * ui::LEADING)
+        .text_color(tint)
+        .font_weight(match look.active {
+            true => FontWeight::BOLD,
+            false => FontWeight::SEMIBOLD,
+        })
+        .when(line.voice.duet(), |this| this.text_center())
+        .when(
+            !line.voice.duet() && hugs_end(line.voice, mirrored),
+            |this| this.text_right(),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .when(line.voice.duet(), |this| this.items_center().text_center())
+                .when(
+                    !line.voice.duet() && hugs_end(line.voice, mirrored),
+                    |this| this.items_end().text_right(),
+                )
+                .child(primary)
+                .when_some(
+                    selected_romanization(&line.romanized, look.scripts),
+                    |this, text| this.child(romanized_lyrics_lane(text, look.lane, theme)),
+                ),
+        )
+        .when(haze > 0., |this| this.opacity(1. - VEIL * haze))
+        .map(|this| match look.size * BLUR * haze {
+            soft if soft > HAZE_LEAST => this.blur(soft),
+            _ => this,
+        })
+}
+
+fn code_lyrics_lane(
+    code: &CodeLine,
+    start: std::time::Duration,
+    end: Option<std::time::Duration>,
+    active: bool,
+    ended: bool,
+    singing: bool,
+    position: std::time::Duration,
+    voice: Voice,
+    sung: &Sung,
+) -> Div {
+    let total_chars = code.text.chars().count();
+    let span_end = end
+        .filter(|end| *end > start)
+        .unwrap_or(start + std::time::Duration::from_secs(3));
+    let progress = if active {
+        progress_between(start, span_end, position)
+    } else if ended {
+        1.0
+    } else {
+        0.0
+    };
+    let revealed = if active {
+        ((total_chars as f32) * progress).round() as usize
+    } else if ended {
+        total_chars
+    } else {
+        0
+    };
+
+    let row = code_token_row(code, active, ended, singing, revealed, voice, sung);
+    lifted(row, sung)
+}
+
+fn code_passive_line(code: &CodeLine, theme: &ui::Theme) -> Div {
+    let sung = Sung {
+        karaoke: false,
+        lane: Pixels::ZERO,
+        scripts: None,
+        theme: *theme,
+        karaoke_tint: theme.foreground,
+        lift: 1.,
+        from: gpui::point(0., 0.5),
+        mirrored: false,
+        preset: LyricsPreset::Plain,
+    };
+    code_token_row(code, true, false, false, usize::MAX, Voice::Lead, &sung)
+}
+
+fn code_token_row(
+    code: &CodeLine,
+    active: bool,
+    ended: bool,
+    singing: bool,
+    revealed: usize,
+    voice: Voice,
+    sung: &Sung,
+) -> Div {
+    let theme = &sung.theme;
+    let base_alpha = if active {
+        1.0
+    } else if ended {
+        0.34
+    } else {
+        0.46
+    };
+    let cursor_bar = || {
+        div()
+            .flex_none()
+            .w(px(2.))
+            .h(px(16.))
+            .mx(px(1.))
+            .rounded(px(1.))
+            .bg(theme.primary)
+            .into_any_element()
+    };
+
+    let mut children: Vec<gpui::AnyElement> = Vec::new();
+    let mut seen_chars = 0usize;
+    let mut cursor_drawn = false;
+
+    for token in &code.tokens {
+        let len = token.text.chars().count();
+        let role_color = code_role_color(token.role, theme);
+        let role_dim = matches!(
+            token.role,
+            TokenRole::Keyword | TokenRole::Symbol | TokenRole::Comment
+        );
+        let glow = active && singing && sung.preset.has_glow() && effects() && !role_dim;
+
+        if !active || role_dim {
+            let color = role_color.opacity(base_alpha);
+            if active
+                && !cursor_drawn
+                && seen_chars + len >= revealed
+                && singing
+                && revealed < code.text.chars().count()
+            {
+                cursor_drawn = true;
+            }
+            let el = div()
+                .flex_none()
+                .text_color(color)
+                .when(token.role == TokenRole::Comment, |this| this.italic())
+                .child(SharedString::from(token.text.clone()))
+                .into_any_element();
+            children.push(el);
+            seen_chars += len;
+            continue;
+        }
+
+        if seen_chars + len <= revealed {
+            children.push(code_lit_span(&token.text, role_color, glow));
+            if !cursor_drawn
+                && seen_chars + len == revealed
+                && singing
+                && revealed < code.text.chars().count()
+            {
+                children.push(cursor_bar());
+                cursor_drawn = true;
+            }
+        } else if seen_chars >= revealed {
+            if !cursor_drawn && singing {
+                children.push(cursor_bar());
+                cursor_drawn = true;
+            }
+            children.push(
+                div()
+                    .flex_none()
+                    .text_color(role_color.opacity(0.42))
+                    .child(SharedString::from(token.text.clone()))
+                    .into_any_element(),
+            );
+        } else {
+            let split = revealed - seen_chars;
+            let byte_split = token
+                .text
+                .char_indices()
+                .nth(split)
+                .map_or(token.text.len(), |(idx, _)| idx);
+            let (head, tail) = token.text.split_at(byte_split);
+            if !head.is_empty() {
+                children.push(code_lit_span(head, role_color, glow));
+            }
+            if singing && !cursor_drawn {
+                children.push(cursor_bar());
+                cursor_drawn = true;
+            }
+            if !tail.is_empty() {
+                children.push(
+                    div()
+                        .flex_none()
+                        .text_color(role_color.opacity(0.42))
+                        .child(SharedString::from(tail.to_owned()))
+                        .into_any_element(),
+                );
+            }
+        }
+        seen_chars += len;
+    }
+
+    div()
+        .w_full()
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .when(voice.duet(), |this| this.justify_center())
+        .when(!voice.duet() && hugs_end(voice, sung.mirrored), |this| {
+            this.justify_end()
+        })
+        .children(children)
+}
+
+fn code_lit_span(text: &str, color: gpui::Hsla, glow: bool) -> gpui::AnyElement {
+    let label = SharedString::from(text.to_owned());
+    div()
+        .relative()
+        .flex_none()
+        .text_color(color)
+        .when(glow, |this| {
+            this.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .text_color(color.opacity(0.55))
+                    .blur(px(4.))
+                    .child(label.clone()),
+            )
+        })
+        .child(label)
+        .into_any_element()
+}
+
+fn code_role_color(role: TokenRole, theme: &ui::Theme) -> gpui::Hsla {
+    match role {
+        // Tier 1: singing words & quoted strings take maximum contrast
+        TokenRole::Lyric => theme.foreground,
+        TokenRole::StringLiteral => ui::legible(theme.status_warning, theme.background),
+        // Tier 2: language scaffolding stays soft & subordinate so sung words lead
+        TokenRole::Keyword => ui::legible(theme.status_success, theme.background).opacity(0.52),
+        TokenRole::Comment => theme.muted_foreground.opacity(0.62),
+        // Tier 3: symbols/operators recede visually
+        TokenRole::Symbol => theme.muted_foreground.opacity(0.32),
+    }
 }
 
 /// The verse and lane sizes the sheet sets at `scale`, in the side panel or in Now playing,

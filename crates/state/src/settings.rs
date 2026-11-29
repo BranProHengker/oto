@@ -26,6 +26,7 @@ use gpui::{
     App, Bounds, Context, DisplayId, EventEmitter, Pixels, Size, Subscription, Task, Window,
     WindowBounds, point, px, size,
 };
+use music::CodeDialect;
 use music::lyrics::LOCAL;
 use music::scrobble::Account;
 use music::{Codec, LyricsSaveFormat, Quality, Transcode, WritingSystem};
@@ -576,6 +577,12 @@ struct Values {
     romanization_style: RomanizationStyle,
     #[serde(default)]
     lyrics_preset: LyricsPreset,
+    /// Whether lyrics are displayed rewritten into syntax-highlighted code lines.
+    #[serde(default)]
+    code_lyrics: bool,
+    /// Target language for code-style lyrics (`TypeScript` or `Rust`).
+    #[serde(default)]
+    code_lyrics_dialect: CodeDialect,
     dual_preview: bool,
     adaptive_menu: bool,
     check_updates: bool,
@@ -878,6 +885,8 @@ impl Default for Values {
             romanization_scripts: RomanizationScripts::default(),
             romanization_style: RomanizationStyle::default(),
             lyrics_preset: LyricsPreset::default(),
+            code_lyrics: false,
+            code_lyrics_dialect: CodeDialect::default(),
             adaptive_menu: false,
             dual_preview: true,
             check_updates: cfg!(target_os = "windows") || updates_itself(),
@@ -1460,6 +1469,14 @@ impl AppSettings {
 
     pub fn lyrics_preset(&self) -> LyricsPreset {
         self.values.lyrics_preset
+    }
+
+    pub fn code_lyrics(&self) -> bool {
+        self.values.code_lyrics
+    }
+
+    pub fn code_lyrics_dialect(&self) -> CodeDialect {
+        self.values.code_lyrics_dialect
     }
 
     pub fn adaptive_menu(&self) -> bool {
@@ -2133,6 +2150,22 @@ impl AppSettings {
     pub fn set_lyrics_preset(&mut self, preset: LyricsPreset, cx: &mut Context<Self>) {
         if self.values.lyrics_preset != preset {
             self.values.lyrics_preset = preset;
+            self.schedule_save(cx);
+            cx.notify();
+        }
+    }
+
+    pub fn set_code_lyrics(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.values.code_lyrics != on {
+            self.values.code_lyrics = on;
+            self.schedule_save(cx);
+            cx.notify();
+        }
+    }
+
+    pub fn set_code_lyrics_dialect(&mut self, dialect: CodeDialect, cx: &mut Context<Self>) {
+        if self.values.code_lyrics_dialect != dialect {
+            self.values.code_lyrics_dialect = dialect;
             self.schedule_save(cx);
             cx.notify();
         }

@@ -28,6 +28,14 @@ const SCHEMA: &str = "
         version INTEGER NOT NULL,
         stored INTEGER NOT NULL,
         value TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS lyrics_code (
+        key TEXT NOT NULL,
+        dialect TEXT NOT NULL,
+        fingerprint INTEGER NOT NULL,
+        stored INTEGER NOT NULL,
+        value TEXT NOT NULL,
+        PRIMARY KEY (key, dialect, fingerprint)
     );";
 
 /// A key to text store for data the app can always fetch again. It lives in the cache directory
@@ -144,6 +152,66 @@ impl Cache {
             .context("cannot trim cached lyrics")?;
         transaction.commit().context("cannot save cached lyrics")
     }
+
+    /// Reads AI-rewritten code lyrics matching `(key, dialect, fingerprint)`.
+    pub fn code_lyrics(
+        &self,
+        key: &str,
+        dialect: &str,
+        fingerprint: u64,
+    ) -> Result<Option<String>> {
+        let connection = self.open()?;
+        connection
+            .query_row(
+                "SELECT value FROM lyrics_code WHERE key = ? AND dialect = ? AND fingerprint = ?",
+                params![key, dialect, fingerprint as i64],
+                |row| row.get(0),
+            )
+            .optional()
+            .context("cannot read cached code lyrics")
+    }
+
+    /// Stores one AI code-rewrite entry and prunes oldest entries past `keep`.
+    pub fn keep_code_lyrics(
+        &self,
+        key: &str,
+        dialect: &str,
+        fingerprint: u64,
+        stored: i64,
+        value: &str,
+        keep: usize,
+    ) -> Result<()> {
+        let mut connection = self.open()?;
+        let transaction = connection
+            .transaction()
+            .context("cannot start writing code lyrics")?;
+        transaction
+            .execute(
+                "INSERT INTO lyrics_code (key, dialect, fingerprint, stored, value) VALUES (?, ?, ?, ?, ?)
+                 ON CONFLICT(key, dialect, fingerprint) DO UPDATE SET stored = excluded.stored, value = excluded.value",
+                params![key, dialect, fingerprint as i64, stored, value],
+            )
+            .context("cannot write cached code lyrics")?;
+        transaction
+            .execute(
+                "DELETE FROM lyrics_code WHERE (key, dialect, fingerprint) NOT IN
+                     (SELECT key, dialect, fingerprint FROM lyrics_code ORDER BY stored DESC LIMIT ?)",
+                params![keep as i64],
+            )
+            .context("cannot trim cached code lyrics")?;
+        transaction
+            .commit()
+            .context("cannot save cached code lyrics")
+    }
+
+    /// Drops every cached AI code-rewrite entry.
+    pub fn clear_code_lyrics(&self) -> Result<()> {
+        self.open()?
+            .execute("DELETE FROM lyrics_code", [])
+            .context("cannot clear cached code lyrics")?;
+        Ok(())
+    }
+
     /// A connection with every cache table in place. The local scan index reaches for this
     /// directly, the way local playlists do with [`crate::Database`].
     pub fn open(&self) -> Result<rusqlite::Connection> {

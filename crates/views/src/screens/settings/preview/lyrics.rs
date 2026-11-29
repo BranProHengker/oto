@@ -6,11 +6,11 @@ use std::time::{Duration, Instant};
 
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, Div, Pixels, Window, div};
-use music::{LyricsLine, LyricsWord, Voice};
+use music::{CodeDialect, LyricsLine, LyricsWord, Voice};
 use state::RomanizationScripts;
 use ui::{ActiveTheme as _, Theme};
 
-use crate::chrome::{VerseLook, verse, verse_gap, verse_sizes};
+use crate::chrome::{VerseLook, code_verse, verse, verse_gap, verse_sizes};
 use crate::screens::settings::{Layout, SettingsView};
 
 /// How tall the preview stands for its width.
@@ -36,6 +36,8 @@ struct Look {
     blur: bool,
     scripts: Option<RomanizationScripts>,
     preset: state::LyricsPreset,
+    code: bool,
+    dialect: CodeDialect,
 }
 
 impl LyricsPreview {
@@ -78,6 +80,8 @@ pub(in crate::screens::settings) fn preview(
             .romanized_lyrics()
             .then(|| settings.romanization_scripts()),
         preset: settings.lyrics_preset(),
+        code: settings.code_lyrics(),
+        dialect: settings.code_lyrics_dialect(),
     };
     let sizes = verse_sizes(false, settings.fullscreen_lyrics_scale(), &theme);
     let on = settings.lyrics_enabled();
@@ -103,6 +107,11 @@ fn lines(
     position: Duration,
 ) -> Div {
     let lines = sample();
+    let code_lines = look.code.then(|| {
+        let raw: Vec<&str> = lines.iter().map(|line| line.text.as_str()).collect();
+        let backing: Vec<bool> = lines.iter().map(|line| line.voice.counter()).collect();
+        music::lyrics::code::rewrite_heuristic(&raw, &backing, look.dialect).lines
+    });
     let (size, lane) = sizes;
     let gap = verse_gap(size);
     let active_idx = lines
@@ -117,21 +126,27 @@ fn lines(
             true => (distance / 2.0).min(1.0).powf(HAZE),
             false => 0.,
         };
-        verse(
-            &lines[index],
-            VerseLook {
-                active: sung,
-                size,
-                lane,
-                karaoke: look.karaoke,
-                scripts: look.scripts,
-                style: state::RomanizationStyle::Ruby,
-                haze,
-                preset: look.preset,
-            },
-            position,
-            theme,
-        )
+        let verse_look = VerseLook {
+            active: sung,
+            size,
+            lane,
+            karaoke: look.karaoke,
+            scripts: look.scripts,
+            style: state::RomanizationStyle::Ruby,
+            haze,
+            preset: look.preset,
+        };
+        match code_lines.as_ref().and_then(|all| all.get(index)) {
+            Some(code) => code_verse(
+                code,
+                &lines[index],
+                lines.get(index + 1).map(|next| next.start),
+                verse_look,
+                position,
+                theme,
+            ),
+            None => verse(&lines[index], verse_look, position, theme),
+        }
     };
     let fade = size * VERSE_FADE;
     let anchor = height * ANCHOR;

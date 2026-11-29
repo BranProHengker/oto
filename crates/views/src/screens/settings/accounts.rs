@@ -948,6 +948,10 @@ impl SettingsView {
             self.close_scrobble(cx);
             return true;
         }
+        if self.code_ai_prompt {
+            self.close_code_ai(cx);
+            return true;
+        }
         let prompted = matches!(
             self.session.read(cx).state(),
             SessionState::Authorizing(Some(_))

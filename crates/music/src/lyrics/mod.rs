@@ -1,4 +1,6 @@
 pub(crate) mod catalog;
+pub mod code;
+pub mod code_ai;
 mod japanese;
 pub mod lrc;
 pub mod romanize;
