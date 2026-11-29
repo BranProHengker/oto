@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use gpui::{Context, Entity, Task};
+use gpui::{App, Context, Entity, Task};
 use music::lyrics::LOCAL;
 use music::lyrics::code::{self, CodeDialect, CodeLine, CodeOrigin};
 use music::lyrics::code_ai::{self, AiConfig, RateLimited};
