@@ -41,11 +41,12 @@ pub(crate) fn choose_folder(cx: &mut App) {
     .detach();
 }
 
-/// Asks for an M3U or M3U8 file and reads it into a new local playlist.
+/// Asks for an M3U or M3U8 file, or for a folder of music, and reads it into a new local
+/// playlist. One dialog takes either, since the library reads both the same way.
 pub(crate) fn import_playlist(cx: &mut App) {
     let receiver = cx.prompt_for_paths(PathPromptOptions {
         files: true,
-        directories: false,
+        directories: true,
         multiple: false,
         prompt: None,
     });
