@@ -1669,7 +1669,6 @@ impl Aside {
                         );
                         continue;
                     }
-                    let wrapped = self.lyrics_wraps.get(&index);
                     let line_has_ended = active_line.is_some_and(|active| index < active)
                         || line_has_passed(line, position);
                     let is_active = Some(index) == active_line;
@@ -1747,6 +1746,7 @@ impl Aside {
                     if code_line.is_some() && is_active && singing {
                         self.keep_moving(window, cx);
                     }
+                    let wrapped = self.lyrics_wraps.get(&index);
                     let is_ruby = code_line.is_none()
                         && romanization_style == RomanizationStyle::Ruby
                         && selected_romanization_tokens(&line.romanized, romanization_scripts)
