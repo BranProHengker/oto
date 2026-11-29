@@ -3123,11 +3123,27 @@ fn code_token_row(
     let mut seen_chars = 0usize;
     let mut cursor_drawn = false;
 
+    let mut expanded: Vec<(TokenRole, &str)> = Vec::with_capacity(code.tokens.len());
     for token in &code.tokens {
-        let len = token.text.chars().count();
-        let role_color = code_role_color(token.role, theme);
+        if matches!(token.role, TokenRole::StringLiteral | TokenRole::Comment)
+            && token.text.contains(' ')
+            && !token.text.trim().is_empty()
+        {
+            for part in token.text.split_inclusive(' ') {
+                if !part.is_empty() {
+                    expanded.push((token.role, part));
+                }
+            }
+        } else {
+            expanded.push((token.role, token.text.as_str()));
+        }
+    }
+
+    for (role, text) in expanded {
+        let len = text.chars().count();
+        let role_color = code_role_color(role, theme);
         let role_dim = matches!(
-            token.role,
+            role,
             TokenRole::Keyword | TokenRole::Symbol | TokenRole::Comment
         );
         let glow = active && singing && sung.preset.has_glow() && effects() && !role_dim;
@@ -3145,8 +3161,8 @@ fn code_token_row(
             let el = div()
                 .flex_none()
                 .text_color(color)
-                .when(token.role == TokenRole::Comment, |this| this.italic())
-                .child(SharedString::from(token.text.clone()))
+                .when(role == TokenRole::Comment, |this| this.italic())
+                .child(SharedString::from(text.to_owned()))
                 .into_any_element();
             children.push(el);
             seen_chars += len;
@@ -3154,7 +3170,7 @@ fn code_token_row(
         }
 
         if seen_chars + len <= revealed {
-            children.push(code_lit_span(&token.text, role_color, glow));
+            children.push(code_lit_span(text, role_color, glow));
             if !cursor_drawn
                 && seen_chars + len == revealed
                 && singing
@@ -3172,17 +3188,16 @@ fn code_token_row(
                 div()
                     .flex_none()
                     .text_color(role_color.opacity(0.42))
-                    .child(SharedString::from(token.text.clone()))
+                    .child(SharedString::from(text.to_owned()))
                     .into_any_element(),
             );
         } else {
             let split = revealed - seen_chars;
-            let byte_split = token
-                .text
+            let byte_split = text
                 .char_indices()
                 .nth(split)
-                .map_or(token.text.len(), |(idx, _)| idx);
-            let (head, tail) = token.text.split_at(byte_split);
+                .map_or(text.len(), |(idx, _)| idx);
+            let (head, tail) = text.split_at(byte_split);
             if !head.is_empty() {
                 children.push(code_lit_span(head, role_color, glow));
             }

@@ -1184,8 +1184,8 @@ impl Playback {
         if let Some(reason) = self.reason(&id, cx) {
             return Self::unreachable(reason, start, cx);
         }
-        if self.engine_for(&id).is_none() {
-            return;
+        if self.engine_for(&id).is_none() && !self.recover_engine(is_local, cx) {
+            return self.failed(format!("{} has no active playback engine", track.name), cx);
         }
         self.silence_other(&id);
         if !matches!(start, Start::Segue | Start::Retry) {
@@ -1220,11 +1220,23 @@ impl Playback {
                 if this.intent == Intent::Pause {
                     return this.hold(at, cx);
                 }
+                if this.engine_for(&id).is_none() && !this.recover_engine(is_local, cx) {
+                    this.failed(format!("{} has no active playback engine", id), cx);
+                    return;
+                }
                 let Some(engine) = this.engine_for(&id) else {
                     return;
                 };
                 engine.within(this.collection_for(&id, cx).as_ref());
                 if let Err(error) = engine.load(&id, at, start == Start::Segue) {
+                    if this.recover_engine(is_local, cx)
+                        && let Some(fresh) = this.engine_for(&id)
+                    {
+                        fresh.within(this.collection_for(&id, cx).as_ref());
+                        if fresh.load(&id, at, start == Start::Segue).is_ok() {
+                            return;
+                        }
+                    }
                     let reason = crate::blamed(&error, cx);
                     this.failed(reason, cx);
                 }
@@ -2472,6 +2484,13 @@ impl Playback {
         if let Some(engine) = self.active_engine() {
             engine.play();
             cx.notify();
+        } else if let Some(track) = self.track.clone()
+            && track
+                .id
+                .as_deref()
+                .is_some_and(|id| self.recover_engine(music::is_local_id(id), cx))
+        {
+            self.load_from(&track, self.position, Start::Pick, cx);
         }
     }
 
@@ -3409,6 +3428,30 @@ impl Playback {
         self.prepare_resume(cx);
     }
 
+    /// Rebuilds the local or streaming engine when its worker thread stops unexpectedly.
+    fn recover_engine(&mut self, local: bool, cx: &mut Context<Self>) -> bool {
+        let playback = match local {
+            true => self.session.read(cx).local_playback(),
+            false => self.session.read(cx).playback(),
+        };
+        let Some(playback) = playback else {
+            return false;
+        };
+        match local {
+            true => {
+                self.local_task = None;
+                retire(self.local_engine.take());
+                self.start_local_engine(playback, cx);
+            }
+            false => {
+                self.task = None;
+                retire(self.engine.take());
+                self.start_engine(playback, cx);
+            }
+        }
+        true
+    }
+
     /// Pumps an engine's events into `on_backend_event` until the engine is dropped.
     fn listen(&mut self, mut events: Box<dyn PlaybackEvents>, local: bool, cx: &mut Context<Self>) {
         let task = Some(cx.spawn(async move |this, cx| {
@@ -3420,6 +3463,14 @@ impl Playback {
                     break;
                 }
             }
+            let _ = this.update(cx, |this, cx| {
+                if this.recover_engine(local, cx) {
+                    log::warn!(
+                        "playback: {} engine stopped unexpectedly, rebuilt",
+                        if local { "local" } else { "streaming" }
+                    );
+                }
+            });
         }));
         match local {
             true => self.local_task = task,

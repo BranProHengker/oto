@@ -203,6 +203,17 @@ struct LinesEnvelope {
     lines: Vec<String>,
 }
 
+#[derive(Deserialize)]
+struct ItemsEnvelope {
+    items: Vec<IndexedItem>,
+}
+
+#[derive(Deserialize)]
+struct IndexedItem {
+    i: usize,
+    code: String,
+}
+
 /// Rewrites `lines` 1:1 into expressive TypeScript or Rust code via an OpenAI-compatible API.
 pub async fn rewrite(
     config: &AiConfig,
@@ -231,35 +242,42 @@ pub async fn rewrite(
         })
         .collect();
     let payload = serde_json::to_string(&numbered).context("cannot encode lyrics input")?;
-    let lang = match dialect {
-        CodeDialect::TypeScript => "TypeScript (.ts)",
-        CodeDialect::Rust => "Rust (.rs)",
+    let (lang, examples) = match dialect {
+        CodeDialect::TypeScript => (
+            "TypeScript (.ts)",
+            "Example input -> output:\n\
+             \"Do you think I have forgotten about you?\" -> \"await you.think(i.haveForgotten(\\\"about you\\\"));\"\n\
+             \"(So don't let go)\" -> \"// so don't let go\"\n\
+             \"Kamulah satu-satunya yang ku mau\" -> \"return kamu.satuSatunya(yang.kuMau);\"",
+        ),
+        CodeDialect::Rust => (
+            "Rust (.rs)",
+            "Example input -> output:\n\
+             \"Do you think I have forgotten about you?\" -> \"do you.think(i.have_forgotten(\\\"about_you\\\"))?;\"\n\
+             \"Wait inside my memory\" -> \"match memory.retain(&you) {\"\n\
+             \"(So don't let go)\" -> \"// so don't let go\"\n\
+             \"Kamu bukan main-main gueh\" -> \"return Err(kamu.bukan(\\\"main-main gueh\\\"));\"",
+        ),
     };
 
     let system = format!(
         "You are a poetic {lang} code formatter for a music player.\n\
-         Rewrite each input lyric line into a clean, evocative single-line {lang} expression.\n\
+         Rewrite each input lyric line (`i` from 0 to {last}) into ONE expressive single-line {lang} expression in the exact lyric language.\n\
          Rules:\n\
-         1. Return STRICT JSON object: {{\"lines\": [\"...\", ...]}} with EXACTLY {count} strings in the exact input order.\n\
-         2. Keep every sung word legible left-to-right inside identifiers, dot chains, or string literals.\n\
-         3. Never duplicate sung lyric words in a dummy variable before '=' (avoid `let word = ...word(...)`). Prefer direct calls (`i.miss(you)`) or neutral handles.\n\
-         4. If `backing` is true or the line is parenthesized background vocals, format it as a `// comment`.\n\
-         5. Preserve empty lines as `\"\"`.\n\
-         6. Keep each line concise (under 68 characters) and output ONLY raw JSON with no markdown fences.",
-        count = lines.len(),
+         1. Return STRICT JSON object: {{\"items\": [{{\"i\": 0, \"code\": \"...\"}}, ...]}} with ONE entry per input index `i` (0..{last}).\n\
+         2. Keep every sung word legible left-to-right inside identifiers, dot chains, control flow, or short string arguments.\n\
+         3. Vary syntax naturally across lines (`match`/`switch`, `if (...)`, `Some(...)`/`None`, `Ok(...)`/`Err(...)`, `await`, `return`, dot-chains). NEVER wrap whole lines repeatedly inside generic wrappers like `play(\"...\")`, `sing(\"...\")`, `say(\"...\")`, or `console.log(\"...\")`.\n\
+         4. Never duplicate sung lyric words in a dummy variable before '=' (`let word = ...word(...)`). Prefer direct expressions or neutral handles.\n\
+         5. If `backing` is true or the line is parenthesized background vocals, format it as a `// comment`.\n\
+         6. Preserve empty lines as `\"\"`. Keep lines concise (< 68 chars) and output ONLY raw JSON with no markdown fences.\n\
+         {examples}",
+        last = lines.len().saturating_sub(1),
     );
     let user = format!("Track: {artist} - {title}\nInput lines:\n{payload}");
 
     let raw = complete(config, &system, &user).await?;
-    let parsed = extract_lines(&raw).context("ai response did not contain a valid lines array")?;
-    if parsed.len() != lines.len() {
-        bail!(
-            "ai returned {} lines instead of {}",
-            parsed.len(),
-            lines.len()
-        );
-    }
-    Ok(parsed)
+    align_response(&raw, lines, backing, dialect)
+        .context("ai response did not contain usable code lines")
 }
 
 /// Validates connectivity, endpoint URL, model name, and credentials with a minimal prompt.
@@ -267,8 +285,13 @@ pub async fn test_connection(config: &AiConfig) -> Result<()> {
     if !config.is_configured() {
         bail!("fill in base URL, model, and API key first");
     }
-    let reply = complete(config, "Reply only with JSON: {\"lines\":[\"ok\"]}", "ping").await?;
-    if extract_lines(&reply).is_none() {
+    let reply = complete(
+        config,
+        "Reply only with JSON: {\"items\":[{\"i\":0,\"code\":\"ok()\"}]}",
+        "ping",
+    )
+    .await?;
+    if !has_valid_payload(&reply) {
         bail!("unexpected response payload");
     }
     Ok(())
@@ -317,23 +340,126 @@ async fn complete(config: &AiConfig, system: &str, user: &str) -> Result<String>
         .context("ai response held no message text")
 }
 
-fn extract_lines(raw: &str) -> Option<Vec<String>> {
-    let trimmed = raw
-        .trim()
+fn strip_fences(raw: &str) -> &str {
+    raw.trim()
         .trim_start_matches("```json")
         .trim_start_matches("```")
         .trim_end_matches("```")
-        .trim();
+        .trim()
+}
 
-    if let Ok(env) = serde_json::from_str::<LinesEnvelope>(trimmed) {
-        return Some(env.lines);
-    }
-    if let Ok(arr) = serde_json::from_str::<Vec<String>>(trimmed) {
-        return Some(arr);
-    }
+fn slice_object(trimmed: &str) -> Option<&str> {
     let start = trimmed.find('{')?;
     let end = trimmed.rfind('}')?;
-    serde_json::from_str::<LinesEnvelope>(&trimmed[start..=end])
+    (end >= start).then_some(&trimmed[start..=end])
+}
+
+fn has_valid_payload(raw: &str) -> bool {
+    let trimmed = strip_fences(raw);
+    let obj = slice_object(trimmed);
+    serde_json::from_str::<ItemsEnvelope>(trimmed).is_ok()
+        || obj.is_some_and(|s| serde_json::from_str::<ItemsEnvelope>(s).is_ok())
+        || serde_json::from_str::<LinesEnvelope>(trimmed).is_ok()
+        || obj.is_some_and(|s| serde_json::from_str::<LinesEnvelope>(s).is_ok())
+        || serde_json::from_str::<Vec<String>>(trimmed).is_ok()
+}
+
+fn align_response(
+    raw: &str,
+    lines: &[&str],
+    backing: &[bool],
+    dialect: CodeDialect,
+) -> Option<Vec<String>> {
+    let trimmed = strip_fences(raw);
+    let fallback = |index: usize| {
+        super::code::format_line_varied(
+            lines[index],
+            backing.get(index).copied().unwrap_or(false),
+            dialect,
+            index,
+        )
+    };
+
+    if let Some(items) = serde_json::from_str::<ItemsEnvelope>(trimmed)
+        .ok()
+        .or_else(|| {
+            slice_object(trimmed).and_then(|s| serde_json::from_str::<ItemsEnvelope>(s).ok())
+        })
+    {
+        let mut slots: Vec<Option<String>> = vec![None; lines.len()];
+        let mut matched = 0usize;
+        for item in items.items {
+            if let Some(slot) = slots.get_mut(item.i)
+                && slot.is_none()
+            {
+                *slot = Some(item.code);
+                matched += 1;
+            }
+        }
+        if matched > 0 {
+            return Some(
+                slots
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, entry)| match entry {
+                        Some(code) if lines[index].trim().is_empty() || !code.trim().is_empty() => {
+                            code
+                        }
+                        _ => fallback(index),
+                    })
+                    .collect(),
+            );
+        }
+    }
+
+    let mut arr = serde_json::from_str::<LinesEnvelope>(trimmed)
         .ok()
         .map(|env| env.lines)
+        .or_else(|| serde_json::from_str::<Vec<String>>(trimmed).ok())
+        .or_else(|| {
+            slice_object(trimmed)
+                .and_then(|s| serde_json::from_str::<LinesEnvelope>(s).ok())
+                .map(|env| env.lines)
+        })?;
+
+    if arr.len() > lines.len() && arr.len().saturating_sub(lines.len()) <= 6 {
+        // Drop surplus blank lines emitted between stanzas when the source didn't have them.
+        let non_empty: Vec<String> = arr
+            .iter()
+            .filter(|l| !l.trim().is_empty())
+            .cloned()
+            .collect();
+        let src_non_empty = lines.iter().filter(|l| !l.trim().is_empty()).count();
+        if non_empty.len() == src_non_empty {
+            let mut iter = non_empty.into_iter();
+            return Some(
+                lines
+                    .iter()
+                    .map(|src| {
+                        if src.trim().is_empty() {
+                            String::new()
+                        } else {
+                            iter.next().unwrap_or_default()
+                        }
+                    })
+                    .collect(),
+            );
+        }
+        arr.truncate(lines.len());
+    }
+
+    if arr.len().abs_diff(lines.len()) <= 4 {
+        let mut aligned = Vec::with_capacity(lines.len());
+        for index in 0..lines.len() {
+            match arr.get(index) {
+                Some(code) if lines[index].trim().is_empty() || !code.trim().is_empty() => {
+                    aligned.push(code.clone())
+                }
+                _ => aligned.push(fallback(index)),
+            }
+        }
+        return Some(aligned);
+    }
+
+    None
 }

@@ -24,9 +24,12 @@ use crate::vault::{Recording, Shelf};
 use crate::youtube::segments::Segments;
 use crate::{Encoding, Offer, PlaybackConfig, PlaybackEvents, PlaybackFactory, Player, Quality};
 
-/// How long the stream metadata, and then the preroll, may each take before the attempt is
-/// given up. The stream host has no timeout of its own, so a connection it dropped halfway
-/// would otherwise hold the engine on a silent track forever.
+/// How long opening stream metadata (including initial player JS fetch and QuickJS preprocessing)
+/// may take before the attempt is retried.
+const METADATA_PATIENCE: Duration = Duration::from_secs(45);
+/// How long the preroll may take before the attempt is given up. The stream host has no timeout
+/// of its own, so a connection it dropped halfway would otherwise hold the engine on a silent
+/// track forever.
 const PATIENCE: Duration = Duration::from_secs(15);
 /// The attempts a fetch gets before the track is reported unavailable.
 const ATTEMPTS: u32 = 2;
@@ -265,9 +268,10 @@ async fn attempt_open(
     shelf: Option<&Shelf>,
 ) -> Result<Loaded> {
     let started = Instant::now();
-    let (format, audio) = tokio::time::timeout(PATIENCE, api.open_audio_within(id, ceiling))
-        .await
-        .context("stream metadata timed out")??;
+    let (format, audio) =
+        tokio::time::timeout(METADATA_PATIENCE, api.open_audio_within(id, ceiling))
+            .await
+            .context("stream metadata timed out")??;
     let total = audio.total();
     let audio = match shelf {
         Some(shelf) => {

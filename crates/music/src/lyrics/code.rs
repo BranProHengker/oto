@@ -98,7 +98,7 @@ pub fn rewrite_heuristic(lines: &[&str], backing: &[bool], dialect: CodeDialect)
         .enumerate()
         .map(|(index, raw)| {
             let is_backing = backing.get(index).copied().unwrap_or(false);
-            let formatted = format_line(raw, is_backing, dialect);
+            let formatted = format_line_varied(raw, is_backing, dialect, index);
             let comment = formatted.trim_start().starts_with("//");
             tokenize_line(&formatted, dialect, comment)
         })
@@ -352,7 +352,7 @@ fn is_keyword(word: &str, dialect: CodeDialect) -> bool {
     }
 }
 
-fn format_line(raw: &str, backing: bool, dialect: CodeDialect) -> String {
+pub fn format_line_varied(raw: &str, backing: bool, dialect: CodeDialect, index: usize) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return String::new();
@@ -365,6 +365,7 @@ fn format_line(raw: &str, backing: bool, dialect: CodeDialect) -> String {
     }
 
     let is_question = trimmed.ends_with('?');
+    let is_exclaim = trimmed.ends_with('!');
     let is_negation = has_negation(trimmed);
     let clean = trimmed.trim_end_matches(['?', '!', '.', ',']).trim();
     if clean.is_empty() {
@@ -379,8 +380,10 @@ fn format_line(raw: &str, backing: bool, dialect: CodeDialect) -> String {
         let id = camel(&words);
         return match dialect {
             CodeDialect::TypeScript if is_question => format!("await {id}();"),
+            CodeDialect::TypeScript if is_exclaim => format!("throw {id}();"),
             CodeDialect::TypeScript => format!("{id}();"),
             CodeDialect::Rust if is_question => format!("{id}()?;"),
+            CodeDialect::Rust if is_exclaim => format!("assert!({id}());"),
             CodeDialect::Rust => format!("{id}();"),
         };
     }
@@ -390,8 +393,14 @@ fn format_line(raw: &str, backing: bool, dialect: CodeDialect) -> String {
         let second = camel(&words[1..2]);
         return match dialect {
             CodeDialect::TypeScript if is_question => format!("await {first}.{second}();"),
+            CodeDialect::TypeScript if index % 4 == 2 => {
+                format!("return {first}.{second}();")
+            }
             CodeDialect::TypeScript => format!("{first}.{second}();"),
             CodeDialect::Rust if is_question => format!("{first}.{second}()?;"),
+            CodeDialect::Rust if index % 4 == 2 => {
+                format!("Some({first}.{second}())")
+            }
             CodeDialect::Rust => format!("{first}.{second}();"),
         };
     }
@@ -408,6 +417,10 @@ fn format_line(raw: &str, backing: bool, dialect: CodeDialect) -> String {
             | "jika"
             | "saat"
             | "ketika"
+            | "bila"
+            | "waktu"
+            | "karena"
+            | "biar"
     ) && words.len() >= 4
     {
         let obj = camel(&words[1..2]);
@@ -429,11 +442,26 @@ fn format_line(raw: &str, backing: bool, dialect: CodeDialect) -> String {
     match dialect {
         CodeDialect::TypeScript => {
             if is_question {
-                let _ = write!(out, "await {head}.{call}(\"{tail}\");");
+                let _ = write!(out, "await {head}.{call}(\"{tail}\") ?? null;");
             } else if is_negation {
-                let _ = write!(out, "return {head}.{call}(\"{tail}\") ?? null;");
+                let _ = write!(out, "return {head}.{call}(\"{tail}\") ?? undefined;");
+            } else if is_exclaim {
+                let _ = write!(out, "return {head}.{call}(\"{tail}\")!;");
             } else {
-                let _ = write!(out, "{head}.{call}(\"{tail}\");");
+                match index % 4 {
+                    0 => {
+                        let _ = write!(out, "{head}.{call}(\"{tail}\");");
+                    }
+                    1 => {
+                        let _ = write!(out, "await {head}.{call}(\"{tail}\");");
+                    }
+                    2 => {
+                        let _ = write!(out, "return {head}.{call}(\"{tail}\");");
+                    }
+                    _ => {
+                        let _ = write!(out, "if ({head}) {call}(\"{tail}\");");
+                    }
+                }
             }
         }
         CodeDialect::Rust => {
@@ -441,8 +469,23 @@ fn format_line(raw: &str, backing: bool, dialect: CodeDialect) -> String {
                 let _ = write!(out, "{head}.{call}(\"{tail}\")?;");
             } else if is_negation {
                 let _ = write!(out, "return Err({head}.{call}(\"{tail}\"));");
+            } else if is_exclaim {
+                let _ = write!(out, "Some({head}.{call}(\"{tail}\"))");
             } else {
-                let _ = write!(out, "{head}.{call}(\"{tail}\");");
+                match index % 4 {
+                    0 => {
+                        let _ = write!(out, "{head}.{call}(\"{tail}\");");
+                    }
+                    1 => {
+                        let _ = write!(out, "match {head} {{ _ => {call}(\"{tail}\") }}");
+                    }
+                    2 => {
+                        let _ = write!(out, "return Ok({head}.{call}(\"{tail}\"));");
+                    }
+                    _ => {
+                        let _ = write!(out, "{head}.{call}(\"{tail}\").await;");
+                    }
+                }
             }
         }
     }

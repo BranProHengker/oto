@@ -7,6 +7,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.3.4] - 2026-11-29
+
+### Fixed
+
+- Raised the YouTube stream metadata deadline (`45s`) so initial player JavaScript fetches and QuickJS deobfuscation finish and persist cleanly to cache instead of timing out at `15s`.
+- Automatically rebuild local or streaming playback engines in `state::Playback` when an underlying audio engine exits unexpectedly, preventing silent stuck local playback after audio output changes.
+- Upgraded Code Mode AI prompt & response handling with indexed line mapping (`{"items": [{"i", "code"}]}`), explicit variation examples forbidding repetitive `play("...")` wrappers, tolerance for minor line-count drift without dropping AI rewrites, and SQLite code-cache invalidation when saving/clearing AI settings.
+- Improved Code Mode offline heuristic variation for multi-lingual lyrics and split multi-word string literals/comments cleanly so long code lines wrap naturally word-by-word.
+
 ## [2.3.3] - 2026-11-29
 
 ### Added

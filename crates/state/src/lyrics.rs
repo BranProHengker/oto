@@ -223,11 +223,7 @@ impl Lyrics {
         code_ai::store(&config)?;
         self.ai_config = config;
         self.code_cooldown_until = None;
-        self.code_sheet = None;
-        self.code_job = None;
-        self.code_task = None;
-        self.refresh_code_sheet(cx);
-        cx.notify();
+        self.clear_code_cache(cx);
         Ok(())
     }
 
@@ -235,11 +231,7 @@ impl Lyrics {
         code_ai::forget();
         self.ai_config = AiConfig::default();
         self.code_cooldown_until = None;
-        self.code_sheet = None;
-        self.code_job = None;
-        self.code_task = None;
-        self.refresh_code_sheet(cx);
-        cx.notify();
+        self.clear_code_cache(cx);
     }
 
     pub fn test_ai_config(&self, config: AiConfig, cx: &App) -> Task<anyhow::Result<()>> {
@@ -254,13 +246,21 @@ impl Lyrics {
 
     pub fn clear_code_cache(&mut self, cx: &mut Context<Self>) {
         let cache = self.store.cache().clone();
-        self.io.spawn(async move {
-            let _ = tokio::task::spawn_blocking(move || cache.clear_code_lyrics()).await;
-        });
+        let io = self.io.clone();
         self.code_sheet = None;
         self.code_job = None;
-        self.code_task = None;
-        self.refresh_code_sheet(cx);
+        self.code_task = Some(cx.spawn(async move |this, cx| {
+            let _ = io
+                .spawn(async move {
+                    let _ = tokio::task::spawn_blocking(move || cache.clear_code_lyrics()).await;
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.code_task = None;
+                this.refresh_code_sheet(cx);
+                cx.notify();
+            });
+        }));
         cx.notify();
     }
 
