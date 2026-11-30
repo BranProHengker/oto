@@ -231,7 +231,8 @@ impl TitleBar {
     }
 
     /// The account button and the menu it opens: the connected services to switch between,
-    /// guest mode when a provider offers it, a way to manage them, then History and Settings.
+    /// guest mode when a provider offers it, a way to manage them, then Settings. Holding the
+    /// button opens only the accounts.
     fn account(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let session = Sonora::global(cx).session.clone();
         let guest = session.read(cx).providers().find(|info| {
@@ -239,50 +240,56 @@ impl TitleBar {
                 .iter()
                 .any(|option| matches!(option, SignIn::Anonymous))
         });
-        let mut services: Vec<MenuItem> = session
-            .read(cx)
-            .connected()
-            .map(|info| {
-                let slug = info.slug;
-                let session = session.clone();
+        let account_items = || {
+            let mut items: Vec<MenuItem> = session
+                .read(cx)
+                .connected()
+                .map(|info| {
+                    let slug = info.slug;
+                    let session = session.clone();
 
-                MenuItem::new(SharedString::from(format!("account-{slug}")), info.name)
-                    .icon(crate::shared::provider_logo(slug))
-                    .selected(info.active)
-                    .on_click(move |_, _, cx| {
-                        let before = session.read(cx).provider_slug();
-                        session.update(cx, |session, cx| session.switch(slug, cx));
-                        if session.read(cx).provider_slug() != before {
-                            open_startup(cx);
-                        }
-                    })
-            })
-            .collect();
-        if let Some(info) = guest {
-            let (slug, stored) = (info.slug, info.guest);
-            services.push(
-                MenuItem::new("account-guest", t!("login-guest-title"))
-                    .icon("icons/hat-glasses.svg")
-                    .selected(info.active && info.guest)
-                    .on_click(move |_, _, cx| {
-                        let before = session.read(cx).provider_slug();
-                        let idle = !session.read(cx).is_pending();
-                        session.update(cx, |session, cx| match stored {
-                            true => session.switch(slug, cx),
-                            false => session.sign_in(slug, SignIn::Anonymous, cx),
-                        });
-                        // an anonymous sign-in only takes over the provider once it lands, so a
-                        // started one counts as the switch
-                        let switched = match stored {
-                            true => session.read(cx).provider_slug() != before,
-                            false => idle && session.read(cx).is_pending() && before != Some(slug),
-                        };
-                        if switched {
-                            open_startup(cx);
-                        }
-                    }),
-            );
-        }
+                    MenuItem::new(SharedString::from(format!("account-{slug}")), info.name)
+                        .icon(crate::shared::provider_logo(slug))
+                        .selected(info.active)
+                        .on_click(move |_, _, cx| {
+                            let before = session.read(cx).provider_slug();
+                            session.update(cx, |session, cx| session.switch(slug, cx));
+                            if session.read(cx).provider_slug() != before {
+                                open_startup(cx);
+                            }
+                        })
+                })
+                .collect();
+            if let Some(info) = &guest {
+                let (slug, stored) = (info.slug, info.guest);
+                let session = session.clone();
+                items.push(
+                    MenuItem::new("account-guest", t!("login-guest-title"))
+                        .icon("icons/hat-glasses.svg")
+                        .selected(info.active && info.guest)
+                        .on_click(move |_, _, cx| {
+                            let before = session.read(cx).provider_slug();
+                            let idle = !session.read(cx).is_pending();
+                            session.update(cx, |session, cx| match stored {
+                                true => session.switch(slug, cx),
+                                false => session.sign_in(slug, SignIn::Anonymous, cx),
+                            });
+                            // an anonymous sign-in only takes over the provider once it lands, so a
+                            // started one counts as the switch
+                            let switched = match stored {
+                                true => session.read(cx).provider_slug() != before,
+                                false => {
+                                    idle && session.read(cx).is_pending() && before != Some(slug)
+                                }
+                            };
+                            if switched {
+                                open_startup(cx);
+                            }
+                        }),
+                );
+            }
+            items
+        };
 
         div()
             .flex()
@@ -293,8 +300,10 @@ impl TitleBar {
             .child(
                 Picker::icon("account", &self.popovers, "icons/circle-user-round.svg")
                     .tooltip("tool-account")
+                    .name(t!("tool-account"))
                     .width(Picker::REGULAR)
-                    .items(services)
+                    .items(account_items())
+                    .hold_items(account_items())
                     .item(MenuItem::separator("account-services"))
                     .item(
                         MenuItem::new("account-manage", t!("account-manage"))
@@ -304,11 +313,6 @@ impl TitleBar {
                             }),
                     )
                     .item(MenuItem::separator("account-pages"))
-                    .item(
-                        MenuItem::new("account-history", t!("nav-history"))
-                            .icon("icons/rotate-ccw-clock.svg")
-                            .on_click(|_, _, cx| navigate(Destination::History, cx)),
-                    )
                     .item(
                         MenuItem::new("account-settings", t!("nav-settings"))
                             .icon("icons/settings.svg")

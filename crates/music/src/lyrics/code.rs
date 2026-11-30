@@ -440,12 +440,12 @@ fn nest_clauses(words: &[&str], dialect: CodeDialect) -> String {
     build_chain(&clauses, dialect)
 }
 
-fn split_clauses<'a>(words: &[&'a str]) -> Vec<&'a [&'a str]> {
+fn split_clauses<'a>(words: &'a [&'a str]) -> Vec<&'a [&'a str]> {
     if words.len() <= 3 {
         return vec![words];
     }
 
-    let mut clauses: Vec<&[&str]> = Vec::new();
+    let mut clauses: Vec<&'a [&'a str]> = Vec::new();
     let mut start = 0usize;
     for idx in 2..words.len() {
         let remaining = words.len() - idx;

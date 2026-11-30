@@ -820,7 +820,12 @@ async fn engine_loop<F: Fetch>(
                     break;
                 };
                 let before = current.clone();
-                settle(&mut current, join);
+                if inflight.is_none() {
+                    if current.as_deref() == Some(join.ended.as_str()) && join.next != segued {
+                        segued = None;
+                    }
+                    settle(&mut current, join);
+                }
                 if current != before {
                     watch_ahead(&fetch, &current, &ahead, &downloads, &mut watching);
                 }
@@ -1360,7 +1365,27 @@ fn audio_loop<F: Fetch>(
                 // The decoder already crossed onto this track, which an unline that came too
                 // late to stop the join can line up a second time.
                 Job::Queue { id, .. } if current.as_ref().is_some_and(|held| held.id == id) => {}
-                Job::Queue { id, loaded } => queued = Some((id, loaded)),
+                // The decoder ran out with nothing behind it while the end is still queued, as
+                // after a seek into the last seconds. The track lined up late still follows it on
+                // the sample, since the join has not been heard yet.
+                Job::Queue { id, loaded } => match &mut joining {
+                    Some(join) if current.is_none() && join.next.is_none() => {
+                        let duration = fetch.length(&loaded);
+                        current = Playing::open(
+                            fetch.as_ref(),
+                            &id,
+                            loaded,
+                            Duration::ZERO,
+                            written,
+                            normalise,
+                            &events,
+                        );
+                        if current.is_some() {
+                            join.next = Some((id, duration));
+                        }
+                    }
+                    _ => queued = Some((id, loaded)),
+                },
                 Job::Unqueue => queued = None,
                 Job::Stop => {
                     current = None;

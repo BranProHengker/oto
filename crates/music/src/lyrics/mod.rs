@@ -28,6 +28,9 @@ pub const WORDED: u32 = 400;
 pub const DRIFTED: u32 = 50;
 const TRUNCATED: u32 = 500;
 const TRUSTED: u32 = 25;
+/// The selectors that ask for text or emoji presentation of a symbol, so `♥` and `♥️` compare
+/// equal.
+const VARIATION_SELECTORS: [char; 2] = ['\u{fe0e}', '\u{fe0f}'];
 
 pub fn rank(query: &LyricsQuery, hits: Vec<LyricsHit>) -> Vec<LyricsHit> {
     rank_with_priority(query, hits, &[])
@@ -498,10 +501,14 @@ fn artist_names(artists: &str) -> impl Iterator<Item = &str> {
         .filter(|artist| !artist.is_empty())
 }
 
+/// A title or name folded for comparison: the lowercase letters and digits outside brackets and
+/// before any ` - ` suffix. A name with no letter or digit, such as `☆♥`, keeps its other visible
+/// characters instead, so it still matches itself.
 pub(super) fn undecorated(text: &str) -> String {
     let text = text.split(" - ").next().unwrap_or(text);
     let mut depth = 0usize;
-    text.chars()
+    let bare: Vec<char> = text
+        .chars()
         .filter(|letter| match letter {
             '(' | '[' => {
                 depth += 1;
@@ -513,8 +520,17 @@ pub(super) fn undecorated(text: &str) -> String {
             }
             _ => depth == 0,
         })
+        .collect();
+    let letters: String = bare
+        .iter()
         .filter(|letter| letter.is_alphanumeric())
-        .flat_map(char::to_lowercase)
+        .flat_map(|letter| letter.to_lowercase())
+        .collect();
+    if !letters.is_empty() {
+        return letters;
+    }
+    bare.into_iter()
+        .filter(|symbol| !symbol.is_whitespace() && !VARIATION_SELECTORS.contains(symbol))
         .collect()
 }
 

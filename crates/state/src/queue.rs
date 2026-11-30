@@ -832,23 +832,45 @@ impl Queue {
         if self.current.is_none() {
             return false;
         }
-        let sequence = self
-            .past
-            .iter()
-            .chain(self.current.as_ref())
-            .chain(self.upcoming.iter());
+        let current = self.current.as_ref().filter(|_| self.place().is_some());
+        let sequence = self.past.iter().chain(current).chain(self.upcoming.iter());
 
         !self.source.is_empty() && !in_order(sequence, &self.source)
     }
 
+    /// Puts the collection back in its own order and drops what was queued by hand or
+    /// suggested. The playing song stays current even when the collection lacks it.
     pub fn reset(&mut self, cx: &mut Context<Self>) -> Option<Track> {
         if self.source.is_empty() {
             return None;
         }
 
-        let index = self.place().unwrap_or_default();
         let source = self.source.clone();
-        self.fill(source, index, cx)
+        match self.place() {
+            Some(index) => self.fill(source, index, cx),
+            None if self.current.is_some() => self.fill_around(source, cx),
+            None => self.fill(source, 0, cx),
+        }
+    }
+
+    /// Rebuilds the collection order around a current song the collection does not hold, such
+    /// as one queued by hand. The collection picks up after the last of its songs that played.
+    fn fill_around(&mut self, source: Vec<Entry>, cx: &mut Context<Self>) -> Option<Track> {
+        let played: HashSet<&str> = self.past.iter().map(|entry| entry.uid.as_str()).collect();
+        let split = source
+            .iter()
+            .rposition(|entry| played.contains(entry.uid.as_str()))
+            .map_or(0, |index| index + 1);
+        let mut past = source;
+        self.upcoming = past.split_off(split).into();
+        self.suggested += 1;
+        if self.shuffle {
+            self.reorder();
+            past.clear();
+        }
+        self.past = past;
+        self.changed(cx);
+        self.current().cloned()
     }
 
     /// Makes `tracks` the queue, all of them queued from `origin`, and plays the one at `index`.

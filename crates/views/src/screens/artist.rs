@@ -534,6 +534,11 @@ impl ArtistView {
                 .right(-inset)
                 .h(height)
                 .overflow_hidden()
+                .map(|this| {
+                    let corners = crate::chrome::Chrome::sheet_corners(cx);
+                    this.rounded_tl(corners.top_left)
+                        .rounded_tr(corners.top_right)
+                })
                 .fade_edges(Pixels::ZERO, below)
                 .map(|this| match wash {
                     Some(wash) => this.child(picture(Pixels::ZERO).blur(wash)),

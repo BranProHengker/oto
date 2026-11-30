@@ -518,6 +518,7 @@ artist-filter-singles = Singles
 artist-filter-eps = EPs
 artist-appears-on = Appears on
 album-also-like = You might also like
+album-disc = Disc { $number }
 album-tab-albums = Albums
 album-tab-artists = Artists
 album-label = ℗ { $label }
@@ -559,6 +560,7 @@ home-collection-albums = Albums from your collection
 powerbar-title = Quick search
 powerbar-placeholder = What do you want to listen to?
 powerbar-open = Open
+powerbar-queue = Queue
 powerbar-song = Go to song
 
 # search page

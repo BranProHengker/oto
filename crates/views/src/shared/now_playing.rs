@@ -94,7 +94,7 @@ pub(crate) fn track_details<V: 'static>(
                     .flex()
                     .items_center()
                     .min_w_0()
-                    .min_h(theme.text(ui::Text::Body) * ui::LEADING)
+                    .min_h(theme.text(ui::Text::Body) * ui::STACKED_LEADING)
                     .child(title)
                     .child(
                         actions
@@ -113,7 +113,7 @@ pub(crate) fn track_details<V: 'static>(
             .flex()
             .min_w_0()
             .items_center()
-            .h(theme.text(ui::Text::Body) * ui::LEADING)
+            .h(theme.text(ui::Text::Body) * ui::STACKED_LEADING)
             .gap_1()
             .child(title)
             .child(actions),
@@ -121,8 +121,8 @@ pub(crate) fn track_details<V: 'static>(
     div()
         .flex()
         .flex_col()
-        .line_height(gpui::relative(ui::LEADING))
-        .gap(theme.metrics.pad / 2.)
+        .line_height(gpui::relative(ui::STACKED_LEADING))
+        .gap_1p5()
         .when(centered, |this| this.items_center())
         .justify_center()
         .flex_1()

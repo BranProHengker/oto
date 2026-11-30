@@ -14,8 +14,8 @@ use music::{ArtistRef, Contributor};
 use router::{Destination, Link as _, navigate};
 use state::Playback;
 use ui::{
-    ActiveTheme as _, Artwork, Avatar, Badge, Cell, InlineLink, InlineLinks, ROW_GROUP, Theme,
-    clock, tabular,
+    ActiveTheme as _, Artwork, Avatar, Badge, Cell, InlineLink, InlineLinks, ROW_GROUP, Tails as _,
+    Theme, clock, tabular,
 };
 
 use crate::chrome::Chrome;
@@ -465,6 +465,7 @@ pub(crate) fn title<F>(
         .aria_label(value.clone())
         .min_w_0()
         .truncate()
+        .tails()
         .child(value)
         .when_some(press, |this, press| {
             this.cursor_pointer()

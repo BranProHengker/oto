@@ -24,6 +24,7 @@ mod layout;
 mod lazy;
 mod level_meter;
 mod linger;
+mod long_press;
 mod menu;
 mod metrics;
 mod modal;
@@ -148,9 +149,9 @@ pub use swipe::{hold_swipe, swipe_pull, swiped};
 pub use switch::Switch;
 pub use table::{
     Activate, Cell, ColumnSpec, Deselect, Layout, Listing, MoveRowDown, MoveRowUp, Pending,
-    ROW_GROUP, Remove, RowMoves, SelectNext, SelectPrevious, Sort, Sorting, TABLE_CONTEXT, Table,
-    TableDelegate, TableEvent, TableSource, TableState, Toggle, Viewport, Width, clear_listing,
-    rank, show_listing, shown_listing, table,
+    ROW_GROUP, Remove, RowMoves, STACKED_LEADING, SelectNext, SelectPrevious, Sort, Sorting,
+    TABLE_CONTEXT, Table, TableDelegate, TableEvent, TableSource, TableState, Toggle, Viewport,
+    Width, clear_listing, rank, show_listing, shown_listing, table,
 };
 pub use tabs::{TabBar, Tabs};
 pub use theme::{
@@ -165,7 +166,7 @@ pub use tooltip::{Perch, Tipped, Tooltip};
 pub use traffic_light_controls::TrafficLightControls;
 pub use unfold::{Cascade, Unfold};
 pub use vacancy::Vacancy;
-pub use veil::{VeilEdge, effects, veil};
+pub use veil::{VeilEdge, VeilRamp, effects, veil};
 pub use view::Mode;
 pub use visualizer::{Levels, Visualizer, VisualizerStyle};
 pub use waves::Waves;
