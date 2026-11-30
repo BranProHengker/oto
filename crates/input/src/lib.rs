@@ -69,6 +69,10 @@ pub const WORKSPACE_CONTEXT: &str = "Workspace";
 pub const COVER_VIEWER_CONTEXT: &str = "CoverViewer";
 pub const SEARCH_CONTEXT: &str = "Search";
 pub const POWERBAR_CONTEXT: &str = "Powerbar";
+/// The context of the open page filter, the field `/` drops into. The keys a single-line field
+/// has no use for walk the list the page shows, so what the query narrowed can be picked and
+/// played without the query being left behind.
+pub const FILTER_CONTEXT: &str = "Filter";
 
 /// Every key binding, in precedence order: GPUI prefers the deepest matching context and,
 /// within one, the binding registered last, so the macOS set at the end overrides the shared one.
@@ -103,6 +107,7 @@ fn shared() -> Vec<KeyBinding> {
     let form = Some(FORM_CONTEXT);
     let menu = Some(MENU_CONTEXT);
     let search = Some(SEARCH_CONTEXT);
+    let filter = Some(FILTER_CONTEXT);
     let browsing = browsing();
     let results = format!("{SEARCH_CONTEXT} && !{INPUT_CONTEXT}");
     let typing = format!("{SEARCH_CONTEXT} > {INPUT_CONTEXT}");
@@ -144,6 +149,15 @@ fn shared() -> Vec<KeyBinding> {
         KeyBinding::new("enter", Activate, Some(&browsing)),
         KeyBinding::new("delete", Remove, Some(&browsing)),
         KeyBinding::new("escape", Deselect, Some(&browsing)),
+        KeyBinding::new("down", SelectNext, filter),
+        KeyBinding::new("up", SelectPrevious, filter),
+        KeyBinding::new("shift-down", SelectNext, filter),
+        KeyBinding::new("shift-up", SelectPrevious, filter),
+        KeyBinding::new("pagedown", PageDown, filter),
+        KeyBinding::new("pageup", PageUp, filter),
+        KeyBinding::new("shift-pagedown", PageDown, filter),
+        KeyBinding::new("shift-pageup", PageUp, filter),
+        KeyBinding::new("enter", Activate, filter),
         KeyBinding::new("down", SelectNext, search),
         KeyBinding::new("up", SelectPrevious, search),
         KeyBinding::new("left", SelectLeft, Some(&results)),
