@@ -254,6 +254,35 @@ impl LyricsPreset {
     }
 }
 
+/// How individual words and characters animate inside Code Mode lyrics.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum CodeAnimation {
+    /// Progressive zero-jitter typing cursor across code tokens, synced to word timing when available.
+    #[default]
+    Typing,
+    /// Per-word lift, wave, glow, or sweep following the active `LyricsPreset`.
+    Preset,
+}
+
+impl CodeAnimation {
+    pub const ALL: [Self; 2] = [Self::Typing, Self::Preset];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Typing => "typing",
+            Self::Preset => "preset",
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Typing => "settings-code-animation-typing",
+            Self::Preset => "settings-code-animation-preset",
+        }
+    }
+}
+
 /// The writing systems lyrics romanization applies to. Only CJK are enabled by default.
 /// A partial object in `settings.json` keeps the defaults for the scripts it leaves out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -583,6 +612,9 @@ struct Values {
     /// Target language for code-style lyrics (`TypeScript` or `Rust`).
     #[serde(default)]
     code_lyrics_dialect: CodeDialect,
+    /// Per-word animation mode inside Code Mode (`Typing` cursor or `LyricsPreset` motion).
+    #[serde(default)]
+    code_lyrics_animation: CodeAnimation,
     dual_preview: bool,
     adaptive_menu: bool,
     check_updates: bool,
@@ -887,6 +919,7 @@ impl Default for Values {
             lyrics_preset: LyricsPreset::default(),
             code_lyrics: false,
             code_lyrics_dialect: CodeDialect::default(),
+            code_lyrics_animation: CodeAnimation::default(),
             adaptive_menu: false,
             dual_preview: true,
             check_updates: cfg!(target_os = "windows") || updates_itself(),
@@ -1477,6 +1510,10 @@ impl AppSettings {
 
     pub fn code_lyrics_dialect(&self) -> CodeDialect {
         self.values.code_lyrics_dialect
+    }
+
+    pub fn code_lyrics_animation(&self) -> CodeAnimation {
+        self.values.code_lyrics_animation
     }
 
     pub fn adaptive_menu(&self) -> bool {
@@ -2166,6 +2203,14 @@ impl AppSettings {
     pub fn set_code_lyrics_dialect(&mut self, dialect: CodeDialect, cx: &mut Context<Self>) {
         if self.values.code_lyrics_dialect != dialect {
             self.values.code_lyrics_dialect = dialect;
+            self.schedule_save(cx);
+            cx.notify();
+        }
+    }
+
+    pub fn set_code_lyrics_animation(&mut self, animation: CodeAnimation, cx: &mut Context<Self>) {
+        if self.values.code_lyrics_animation != animation {
+            self.values.code_lyrics_animation = animation;
             self.schedule_save(cx);
             cx.notify();
         }

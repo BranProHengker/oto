@@ -14,8 +14,8 @@ use input::SEARCH_CONTEXT;
 use music::SignInPrompt;
 use router::{Destination, SettingsPage, SettingsTab, navigate};
 use state::{
-    AiPreset, AppSettings, CodeDialect, Drm, Equalizer, Io, Lyrics, Outputs, Playback, Scan,
-    Scrobbling, Session, SessionState, Sleep, Soloist, Sonora, Updates,
+    AiPreset, AppSettings, CodeAnimation, CodeDialect, Drm, Equalizer, Io, Lyrics, Outputs,
+    Playback, Scan, Scrobbling, Session, SessionState, Sleep, Soloist, Sonora, Updates,
 };
 use ui::{
     Activate, ActiveTheme as _, Card, Cascade, Deck, Dismiss, Dropdown, Input, Lazy, Popovers,
@@ -112,6 +112,7 @@ enum Slot {
     ScrollPlainLyrics,
     CodeLyrics,
     CodeDialect,
+    CodeAnimation,
     CodeAi,
     Romanized,
     PanelLyricsSize,
@@ -1132,6 +1133,10 @@ impl SettingsView {
                 t!("settings-code-dialect"),
                 t!("settings-code-dialect-detail"),
             ),
+            Slot::CodeAnimation => (
+                t!("settings-code-animation"),
+                t!("settings-code-animation-detail"),
+            ),
             Slot::CodeAi => (t!("settings-code-ai"), t!("settings-code-ai-detail")),
             Slot::Font => (
                 t!("settings-typeface"),
@@ -1392,6 +1397,7 @@ impl SettingsView {
             Slot::ScrollPlainLyrics => self.scroll_plain_lyrics_row(cx),
             Slot::CodeLyrics => self.code_lyrics_row(cx),
             Slot::CodeDialect => self.code_dialect_row(cx),
+            Slot::CodeAnimation => self.code_animation_row(cx),
             Slot::CodeAi => self.code_ai_row(cx),
             Slot::Font => self.font_row(cx),
             Slot::Motion => self.motion_row(cx),

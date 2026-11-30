@@ -38,6 +38,7 @@ struct Look {
     preset: state::LyricsPreset,
     code: bool,
     dialect: CodeDialect,
+    code_animation: state::CodeAnimation,
 }
 
 impl LyricsPreview {
@@ -82,6 +83,7 @@ pub(in crate::screens::settings) fn preview(
         preset: settings.lyrics_preset(),
         code: settings.code_lyrics(),
         dialect: settings.code_lyrics_dialect(),
+        code_animation: settings.code_lyrics_animation(),
     };
     let sizes = verse_sizes(false, settings.fullscreen_lyrics_scale(), &theme);
     let on = settings.lyrics_enabled();
@@ -138,6 +140,7 @@ fn lines(
             style: state::RomanizationStyle::Ruby,
             haze,
             preset: look.preset,
+            code_animation: look.code_animation,
         };
         match code_lines.as_ref().and_then(|all| all.get(index)) {
             Some(code) => code_verse(

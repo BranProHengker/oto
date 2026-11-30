@@ -19,6 +19,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Reworked both the offline Code Mode formatter (`code.rs`) and AI rewriter prompt (`code_ai.rs`) to express lyrics primarily through natural clause-split dot-chains and nested calls (e.g. `we.getMarried(in.ourHead);`) with sparse contextual control flow instead of repeating `await`/`return` or wrapping lines in strings.
 - Added adaptive VS Code syntax highlighting per token role (bright sky/yellow/peach for lyric identifiers, functions, and strings; muted purple/teal/green/gray for keywords, types, comments, and punctuation) plus bright active look-ahead text (`0.68` unrevealed opacity).
+- Added a **Code animation** setting (`Typing cursor` vs `Lyrics preset`) synced to per-word timings (`line.words`) with a zero-jitter overlay typing caret that stays visible across symbols/keywords, or per-word preset motion (`Motion` / `Legacy` / `Boring` / `Plain`).
 - Added a default per-language starter pack header (`// title — artist`, `import`/`use`, function signature `{`) highlighted during song intros above indented code lines and closed with `}` at the bottom, alongside romanized source support (showing original non-Latin lines underneath) and `typescript:v3` / `rust:v3` cache keys.
 - Removed the Recents (`History`) entry from the account dropdown menu (`#1863`).
 - Updated built-in themes and synced upstream `assets/themes/` palettes for improved contrast across neutral and tinted fills (`#1853`, `#1871`, `#1874`).

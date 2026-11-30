@@ -7,7 +7,7 @@ use gpui::{
 use i18n::t;
 use music::{LyricsSaveFormat, WritingSystem};
 use router::{Destination, SettingsPage, navigate};
-use state::{AiConfig, AiPreset, AppSettings, CodeDialect, LYRICS_SOURCES};
+use state::{AiConfig, AiPreset, AppSettings, CodeAnimation, CodeDialect, LYRICS_SOURCES};
 use ui::{
     ActiveTheme as _, Button, Form, Ghost, MAX_LYRICS_SCALE, MIN_LYRICS_SCALE, MenuItem, Modal,
     Picker, Switch, Text, drop_gap, drop_marker, grip, tabular,
@@ -41,6 +41,7 @@ impl SettingsView {
         ];
         if self.settings.read(cx).code_lyrics() {
             display.push(Slot::CodeDialect);
+            display.push(Slot::CodeAnimation);
             display.push(Slot::CodeAi);
         }
         display.extend([
@@ -542,6 +543,24 @@ impl SettingsView {
         );
 
         self.row(t!("settings-code-dialect"), choices.into_any_element())
+    }
+
+    pub(super) fn code_animation_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        let current = self.settings.read(cx).code_lyrics_animation();
+        let choices = segmented(
+            "code-lyrics-animation",
+            CodeAnimation::ALL.map(|animation| (animation, i18n::lookup(animation.key(), None))),
+            current,
+            cx.listener(|this, animation: &CodeAnimation, _, cx| {
+                let animation = *animation;
+                this.settings.update(cx, |settings, cx| {
+                    settings.set_code_lyrics_animation(animation, cx);
+                });
+                cx.notify();
+            }),
+        );
+
+        self.row(t!("settings-code-animation"), choices.into_any_element())
     }
 
     pub(super) fn code_ai_row(&self, cx: &mut Context<Self>) -> AnyElement {

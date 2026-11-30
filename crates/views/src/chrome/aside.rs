@@ -155,6 +155,7 @@ struct Sung {
     /// Whether the lyrics mostly read right to left, which puts the lead voice on the right.
     mirrored: bool,
     preset: state::LyricsPreset,
+    code_animation: state::CodeAnimation,
 }
 
 /// How one verse is drawn outside the sheet, for a still picture of the lyrics such as the
@@ -171,6 +172,7 @@ pub(crate) struct VerseLook {
     /// How far out of focus the verse sits, from 0 for sharp to 1 at the sheet's edge.
     pub(crate) haze: f32,
     pub(crate) preset: state::LyricsPreset,
+    pub(crate) code_animation: state::CodeAnimation,
 }
 
 #[derive(Clone, Copy)]
@@ -1346,7 +1348,7 @@ impl Aside {
             .then(|| lyrics.code_sheet().cloned())
             .flatten();
         let code_lines = code_sheet.as_ref().map(|sheet| sheet.lines.clone());
-        let (karaoke_lyrics, romanization_scripts, lyrics_preset) = {
+        let (karaoke_lyrics, romanization_scripts, lyrics_preset, code_animation) = {
             let settings = self.settings.read(cx);
             (
                 settings.karaoke_lyrics(),
@@ -1354,6 +1356,7 @@ impl Aside {
                     .romanized_lyrics()
                     .then(|| settings.romanization_scripts()),
                 settings.lyrics_preset(),
+                settings.code_lyrics_animation(),
             )
         };
         let karaoke_effects = karaoke_lyrics && effects();
@@ -1388,6 +1391,7 @@ impl Aside {
             from: gpui::point(0., 0.5),
             mirrored,
             preset: lyrics_preset,
+            code_animation,
         };
 
         if let Some(following) = following {
@@ -1808,8 +1812,8 @@ impl Aside {
                     ) {
                         (Some(code_line), _, _, _, _) => code_lyrics_lane(
                             code_line,
-                            line.start,
-                            line.sung_end().or(next_start),
+                            line,
+                            next_start,
                             is_active,
                             line_has_ended,
                             singing,
@@ -2951,6 +2955,7 @@ pub(crate) fn verse(
         },
         mirrored,
         preset: look.preset,
+        code_animation: look.code_animation,
     };
     let is_ruby = look.style == state::RomanizationStyle::Ruby
         && selected_romanization_tokens(&line.romanized, look.scripts).is_some();
@@ -3088,6 +3093,7 @@ pub(crate) fn code_verse(
         },
         mirrored,
         preset: look.preset,
+        code_animation: look.code_animation,
     };
     let active_size = match look.preset {
         LyricsPreset::Plain => look.size,
@@ -3101,8 +3107,8 @@ pub(crate) fn code_verse(
     };
     let primary = code_lyrics_lane(
         code,
-        line.start,
-        line.sung_end().or(next_start),
+        line,
+        next_start,
         look.active,
         ended,
         true,
@@ -3158,10 +3164,40 @@ pub(crate) fn code_verse(
         })
 }
 
+fn code_line_progress(
+    line: &music::LyricsLine,
+    next_start: Option<std::time::Duration>,
+    position: std::time::Duration,
+) -> f32 {
+    if let Some(words) = line.words.as_deref()
+        && !words.is_empty()
+    {
+        let mut weighted_done = 0.0f32;
+        let mut total_weight = 0.0f32;
+        for word in 0..words.len() {
+            let (start, end) = karaoke_window(line.start, words, word);
+            let tail = word + 1 >= words.len();
+            let weight = words[word].text.trim().chars().count().max(1) as f32;
+            total_weight += weight;
+            weighted_done += weight * swept(start, end, position, tail);
+        }
+        if total_weight > 0.0 {
+            return (weighted_done / total_weight).clamp(0.0, 1.0);
+        }
+    }
+    let end = line
+        .sung_end()
+        .or(next_start)
+        .filter(|end| *end > line.start)
+        .unwrap_or(line.start + std::time::Duration::from_secs(3));
+    progress_between(line.start, end, position)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn code_lyrics_lane(
     code: &CodeLine,
-    start: std::time::Duration,
-    end: Option<std::time::Duration>,
+    line: &music::LyricsLine,
+    next_start: Option<std::time::Duration>,
     active: bool,
     ended: bool,
     singing: bool,
@@ -3169,26 +3205,15 @@ fn code_lyrics_lane(
     voice: Voice,
     sung: &Sung,
 ) -> Div {
-    let total_chars = code.text.chars().count();
-    let span_end = end
-        .filter(|end| *end > start)
-        .unwrap_or(start + std::time::Duration::from_secs(3));
     let progress = if active {
-        progress_between(start, span_end, position)
+        code_line_progress(line, next_start, position)
     } else if ended {
         1.0
     } else {
         0.0
     };
-    let revealed = if active {
-        ((total_chars as f32) * progress).round() as usize
-    } else if ended {
-        total_chars
-    } else {
-        0
-    };
 
-    let row = code_token_row(code, active, ended, singing, revealed, voice, sung);
+    let row = code_token_row(code, active, ended, singing, progress, voice, sung);
     lifted(row, sung)
 }
 
@@ -3203,8 +3228,9 @@ pub(crate) fn code_header_line(code: &CodeLine, active: bool, theme: &ui::Theme)
         from: gpui::point(0., 0.5),
         mirrored: false,
         preset: LyricsPreset::Plain,
+        code_animation: state::CodeAnimation::Typing,
     };
-    code_token_row(code, active, !active, false, usize::MAX, Voice::Lead, &sung)
+    code_token_row(code, active, !active, false, 1.0, Voice::Lead, &sung)
 }
 
 fn code_passive_line(code: &CodeLine, theme: &ui::Theme) -> Div {
@@ -3218,8 +3244,24 @@ fn code_passive_line(code: &CodeLine, theme: &ui::Theme) -> Div {
         from: gpui::point(0., 0.5),
         mirrored: false,
         preset: LyricsPreset::Plain,
+        code_animation: state::CodeAnimation::Typing,
     };
-    code_token_row(code, true, false, false, usize::MAX, Voice::Lead, &sung)
+    code_token_row(code, true, false, false, 1.0, Voice::Lead, &sung)
+}
+
+fn code_caret(theme: &ui::Theme, at_start: bool) -> gpui::AnyElement {
+    div()
+        .absolute()
+        .map(|this| match at_start {
+            true => this.left(px(-1.)),
+            false => this.right(px(-1.)),
+        })
+        .top(px(2.))
+        .bottom(px(2.))
+        .w(px(2.))
+        .rounded(px(1.))
+        .bg(theme.primary)
+        .into_any_element()
 }
 
 fn code_token_row(
@@ -3227,27 +3269,25 @@ fn code_token_row(
     active: bool,
     ended: bool,
     singing: bool,
-    revealed: usize,
+    progress: f32,
     voice: Voice,
     sung: &Sung,
 ) -> Div {
     let theme = &sung.theme;
+    let total_chars = code.text.chars().count();
+    let revealed = if active {
+        ((total_chars as f32) * progress).round() as usize
+    } else if ended {
+        total_chars
+    } else {
+        0
+    };
     let base_alpha = if active {
         1.0
     } else if ended {
         0.34
     } else {
         0.46
-    };
-    let cursor_bar = || {
-        div()
-            .flex_none()
-            .w(px(2.))
-            .h(px(16.))
-            .mx(px(1.))
-            .rounded(px(1.))
-            .bg(theme.primary)
-            .into_any_element()
     };
 
     let mut children: Vec<gpui::AnyElement> = Vec::new();
@@ -3270,6 +3310,9 @@ fn code_token_row(
         }
     }
 
+    let use_preset =
+        active && sung.code_animation == state::CodeAnimation::Preset && total_chars > 0;
+
     for (role, text) in expanded {
         let len = text.chars().count();
         let role_color = code_role_color(role, theme);
@@ -3281,45 +3324,66 @@ fn code_token_row(
 
         if !active || role_dim {
             let color = role_color.opacity(base_alpha);
-            if active
-                && !cursor_drawn
-                && seen_chars + len >= revealed
+            let show_caret = active
+                && !use_preset
                 && singing
-                && revealed < code.text.chars().count()
-            {
+                && !cursor_drawn
+                && revealed < total_chars
+                && len > 0
+                && seen_chars <= revealed
+                && revealed <= seen_chars + len;
+            let caret_start = show_caret && revealed == seen_chars;
+            if show_caret {
                 cursor_drawn = true;
             }
             let el = div()
+                .relative()
                 .flex_none()
                 .text_color(color)
                 .when(role == TokenRole::Comment, |this| this.italic())
                 .child(SharedString::from(text.to_owned()))
+                .when(show_caret, |this| {
+                    this.child(code_caret(theme, caret_start))
+                })
                 .into_any_element();
             children.push(el);
             seen_chars += len;
             continue;
         }
 
+        if use_preset {
+            let t_start = seen_chars as f32 / total_chars as f32;
+            let t_end = ((seen_chars + len) as f32 / total_chars as f32).max(t_start + 0.001);
+            let share = ((progress - t_start) / (t_end - t_start)).clamp(0.0, 1.0);
+            children.push(code_preset_token(text, role_color, share, sung));
+            seen_chars += len;
+            continue;
+        }
+
         if seen_chars + len <= revealed {
-            children.push(code_lit_span(text, role_color, glow));
-            if !cursor_drawn
-                && seen_chars + len == revealed
-                && singing
-                && revealed < code.text.chars().count()
-            {
-                children.push(cursor_bar());
+            let caret_end =
+                singing && !cursor_drawn && seen_chars + len == revealed && revealed < total_chars;
+            if caret_end {
                 cursor_drawn = true;
             }
+            children.push(code_lit_span(
+                text,
+                role_color,
+                glow,
+                caret_end.then(|| code_caret(theme, false)),
+            ));
         } else if seen_chars >= revealed {
-            if !cursor_drawn && singing {
-                children.push(cursor_bar());
+            let caret_start = singing && !cursor_drawn;
+            if caret_start {
                 cursor_drawn = true;
             }
             children.push(
                 div()
+                    .relative()
                     .flex_none()
                     .text_color(role_color.opacity(0.68))
                     .child(SharedString::from(text.to_owned()))
+                    .when(caret_start, |this| this.child(code_caret(theme, true)))
                     .into_any_element(),
             );
         } else {
@@ -3330,18 +3394,24 @@ fn code_token_row(
                 .map_or(text.len(), |(idx, _)| idx);
             let (head, tail) = text.split_at(byte_split);
             if !head.is_empty() {
-                children.push(code_lit_span(head, role_color, glow));
-            }
-            if singing && !cursor_drawn {
-                children.push(cursor_bar());
-                cursor_drawn = true;
+                let caret = (singing && !cursor_drawn).then(|| {
+                    cursor_drawn = true;
+                    code_caret(theme, false)
+                });
+                children.push(code_lit_span(head, role_color, glow, caret));
             }
             if !tail.is_empty() {
+                let caret = (singing && !cursor_drawn).then(|| {
+                    cursor_drawn = true;
+                    code_caret(theme, true)
+                });
                 children.push(
                     div()
+                        .relative()
                         .flex_none()
                         .text_color(role_color.opacity(0.68))
                         .child(SharedString::from(tail.to_owned()))
+                        .when_some(caret, |this, caret| this.child(caret))
                         .into_any_element(),
                 );
             }
@@ -3362,7 +3432,12 @@ fn code_token_row(
         .children(children)
 }
 
-fn code_lit_span(text: &str, color: gpui::Hsla, glow: bool) -> gpui::AnyElement {
+fn code_lit_span(
+    text: &str,
+    color: gpui::Hsla,
+    glow: bool,
+    caret: Option<gpui::AnyElement>,
+) -> gpui::AnyElement {
     let label = SharedString::from(text.to_owned());
     div()
         .relative()
@@ -3379,6 +3454,97 @@ fn code_lit_span(text: &str, color: gpui::Hsla, glow: bool) -> gpui::AnyElement 
             )
         })
         .child(label)
+        .when_some(caret, |this, caret| this.child(caret))
+        .into_any_element()
+}
+
+fn code_preset_token(text: &str, color: gpui::Hsla, share: f32, sung: &Sung) -> gpui::AnyElement {
+    let chars: Vec<char> = text.chars().collect();
+    let count = chars.len();
+    if count <= 1 || (!sung.preset.is_word_rising() && !sung.preset.has_wave_lift()) {
+        let opacity = 0.68 + 0.32 * smoothstep(share);
+        let glow = sung.preset.has_glow() && effects() && share > 0.0;
+        return code_lit_span(text, color.opacity(opacity), glow, None);
+    }
+
+    let n = count as f32;
+    let w = 1.0 / n;
+    let is_rising = sung.preset.is_word_rising();
+    let has_wave = sung.preset.has_wave_lift();
+    let wave_radius = 1.8 * w;
+    let glow_on = sung.preset.has_glow() && effects();
+
+    let char_els: Vec<gpui::AnyElement> = chars
+        .into_iter()
+        .enumerate()
+        .map(|(k, ch)| {
+            let t_start = k as f32 / n;
+            let c_k = (k as f32 + 0.5) / n;
+            let through = ((share - t_start) / w).clamp(0.0, 1.0);
+            let pop = if share > 0.0 && share < 1.0 {
+                let d = (share - c_k).abs() / wave_radius;
+                if d < 1.0 {
+                    (d * std::f32::consts::FRAC_PI_2).cos().powi(2)
+                } else {
+                    0.0
+                }
+            } else {
+                0.0
+            };
+            let (y_offset, char_scale, opacity) = if is_rising {
+                if share <= 0.0 {
+                    (2.8, 1.0, 0.68)
+                } else if share >= 1.0 {
+                    (0.0, 1.0, 1.0)
+                } else {
+                    (
+                        2.8 * (1.0 - smoothstep(through)) - 2.4 * pop,
+                        1.0 + 0.06 * pop,
+                        0.68 + 0.32 * through,
+                    )
+                }
+            } else if has_wave {
+                if share <= 0.0 || share >= 1.0 {
+                    (0.0, 1.0, if share >= 1.0 { 1.0 } else { 0.68 })
+                } else {
+                    (-2.4 * pop, 1.0 + 0.06 * pop, 0.68 + 0.32 * through)
+                }
+            } else {
+                (0.0, 1.0, 0.68 + 0.32 * through)
+            };
+            let label = SharedString::from(ch.to_string());
+            div()
+                .relative()
+                .whitespace_nowrap()
+                .when(y_offset.abs() > 0.001, |this| {
+                    this.layer_translate(gpui::point(px(0.), px(y_offset)))
+                })
+                .when(char_scale != 1.0, |this| {
+                    this.layer_scale(char_scale)
+                        .layer_scale_origin(gpui::point(0.5, 0.8))
+                })
+                .text_color(color.opacity(opacity))
+                .when(glow_on && through > 0.0, |this| {
+                    this.child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .text_color(color.opacity(0.55 * through))
+                            .blur(px(4.))
+                            .child(label.clone()),
+                    )
+                })
+                .child(label)
+                .into_any_element()
+        })
+        .collect();
+
+    div()
+        .flex()
+        .flex_none()
+        .flex_row()
+        .items_baseline()
+        .children(char_els)
         .into_any_element()
 }
 
