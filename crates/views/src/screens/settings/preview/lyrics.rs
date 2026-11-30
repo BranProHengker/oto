@@ -5,12 +5,12 @@
 use std::time::{Duration, Instant};
 
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, Div, Pixels, Window, div};
+use gpui::{AnyElement, Context, Div, FontWeight, Pixels, Window, div};
 use music::{CodeDialect, LyricsLine, LyricsWord, Voice};
 use state::RomanizationScripts;
 use ui::{ActiveTheme as _, Theme};
 
-use crate::chrome::{VerseLook, code_verse, verse, verse_gap, verse_sizes};
+use crate::chrome::{VerseLook, code_header_line, code_verse, verse, verse_gap, verse_sizes};
 use crate::screens::settings::{Layout, SettingsView};
 
 /// How tall the preview stands for its width.
@@ -112,6 +112,9 @@ fn lines(
         let backing: Vec<bool> = lines.iter().map(|line| line.voice.counter()).collect();
         music::lyrics::code::rewrite_heuristic(&raw, &backing, look.dialect).lines
     });
+    let starter = look
+        .code
+        .then(|| music::lyrics::code::starter_pack("If I Am a Stone", "Sonora", look.dialect));
     let (size, lane) = sizes;
     let gap = verse_gap(size);
     let active_idx = lines
@@ -166,6 +169,24 @@ fn lines(
                 .flex()
                 .flex_col()
                 .gap(gap)
+                .when_some(starter.as_ref(), |this, (header, _)| {
+                    this.child(
+                        div()
+                            .w_full()
+                            .font_family("JetBrains Mono")
+                            .text_size(size * 0.86)
+                            .line_height(size * ui::LEADING)
+                            .font_weight(FontWeight::NORMAL)
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .children(
+                                header
+                                    .iter()
+                                    .map(|line| code_header_line(line, false, theme)),
+                            ),
+                    )
+                })
                 .children((0..active_idx).map(verse_at)),
         )
         .child(
@@ -178,7 +199,18 @@ fn lines(
                 .flex()
                 .flex_col()
                 .gap(gap)
-                .children((active_idx..lines.len()).map(verse_at)),
+                .children((active_idx..lines.len()).map(verse_at))
+                .when_some(starter, |this, (_, footer)| {
+                    this.child(
+                        div()
+                            .w_full()
+                            .font_family("JetBrains Mono")
+                            .text_size(size * 0.86)
+                            .line_height(size * ui::LEADING)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(code_header_line(&footer, false, theme)),
+                    )
+                }),
         )
 }
 

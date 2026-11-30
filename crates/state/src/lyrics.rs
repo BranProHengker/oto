@@ -10,7 +10,7 @@ use music::{Lyrics as Sheet, LyricsHit, LyricsProvider, LyricsQuery, Track, Trac
 use tokio::task::JoinSet;
 
 use crate::sheets::{Sheets, Unsaved};
-use crate::{AppSettings, Io, Playback, Queue, Session, join};
+use crate::{AppSettings, Io, Playback, Queue, RomanizationScripts, Session, join};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LyricsState {
@@ -33,7 +33,10 @@ pub struct ActiveCodeSheet {
     fingerprint: u64,
     pub dialect: CodeDialect,
     pub origin: CodeOrigin,
+    pub uses_romanized: bool,
+    pub header: Arc<[CodeLine]>,
     pub lines: Arc<[CodeLine]>,
+    pub footer: CodeLine,
 }
 
 /// How many tracks keep their answer in memory. The rest are read back from the cache database,
@@ -73,6 +76,7 @@ pub struct Lyrics {
     code_task: Option<Task<()>>,
     code_job: Option<(String, CodeDialect, u64)>,
     code_cooldown_until: Option<Instant>,
+    code_settings: (bool, CodeDialect, Option<RomanizationScripts>),
     ai_config: AiConfig,
     /// Moves the old lyrics.json into the cache database, once.
     _migration: Task<()>,
@@ -126,6 +130,14 @@ impl Lyrics {
             .background_executor()
             .spawn(async move { moving.migrate() });
         let ai_config = code_ai::load();
+        let code_settings = {
+            let s = settings.read(cx);
+            (
+                s.code_lyrics(),
+                s.code_lyrics_dialect(),
+                s.romanized_lyrics().then(|| s.romanization_scripts()),
+            )
+        };
         Self {
             state: LyricsState::Idle,
             hits: Vec::new(),
@@ -154,6 +166,7 @@ impl Lyrics {
             code_task: None,
             code_job: None,
             code_cooldown_until: None,
+            code_settings,
             ai_config,
             _migration: migration,
         }
@@ -839,21 +852,30 @@ impl Lyrics {
     }
 
     fn sync_code_settings(&mut self, cx: &mut Context<Self>) {
-        let enabled = self.settings.read(cx).code_lyrics();
-        let dialect = self.settings.read(cx).code_lyrics_dialect();
-        let matches = self
-            .code_sheet
-            .as_ref()
-            .is_some_and(|sheet| sheet.dialect == dialect);
-        if !enabled || !matches {
+        let settings = self.settings.read(cx);
+        let current = (
+            settings.code_lyrics(),
+            settings.code_lyrics_dialect(),
+            settings
+                .romanized_lyrics()
+                .then(|| settings.romanization_scripts()),
+        );
+        if current != self.code_settings {
+            self.code_settings = current;
             self.refresh_code_sheet(cx);
         }
     }
 
     fn refresh_code_sheet(&mut self, cx: &mut Context<Self>) {
-        let (enabled, dialect) = {
+        let (enabled, dialect, scripts) = {
             let settings = self.settings.read(cx);
-            (settings.code_lyrics(), settings.code_lyrics_dialect())
+            (
+                settings.code_lyrics(),
+                settings.code_lyrics_dialect(),
+                settings
+                    .romanized_lyrics()
+                    .then(|| settings.romanization_scripts()),
+            )
         };
         if !enabled || self.state != LyricsState::Ready {
             self.code_sheet = None;
@@ -868,7 +890,7 @@ impl Lyrics {
             return;
         };
 
-        let (lines, backing) = extract_source_lines(&hit.lyrics);
+        let (lines, backing, uses_romanized) = extract_source_lines(&hit.lyrics, scripts);
         if lines.is_empty() {
             self.code_sheet = None;
             self.code_task = None;
@@ -884,17 +906,23 @@ impl Lyrics {
             && existing.track_key == key
             && existing.dialect == dialect
             && existing.fingerprint == fp
+            && existing.uses_romanized == uses_romanized
         {
             return;
         }
 
+        let (header, footer) = code::starter_pack(&hit.title, &hit.artist, dialect);
+        let header: Arc<[CodeLine]> = Arc::from(header);
         let heuristic = code::rewrite_heuristic(&refs, &backing, dialect);
         self.code_sheet = Some(ActiveCodeSheet {
             track_key: key.clone(),
             fingerprint: fp,
             dialect,
             origin: CodeOrigin::RuleBased,
+            uses_romanized,
+            header: header.clone(),
             lines: Arc::from(heuristic.lines),
+            footer: footer.clone(),
         });
 
         let job = (key.clone(), dialect, fp);
@@ -904,7 +932,7 @@ impl Lyrics {
         self.code_job = Some(job.clone());
 
         let cache = self.store.cache().clone();
-        let cache_dialect = format!("{}:v2", dialect.id());
+        let cache_dialect = format!("{}:v3", dialect.id());
         let io = self.io.clone();
         let config = self.ai_config.clone();
         let cooldown = self.code_cooldown_until;
@@ -941,7 +969,10 @@ impl Lyrics {
                             fingerprint: fp,
                             dialect,
                             origin: CodeOrigin::Ai,
+                            uses_romanized,
+                            header,
                             lines: Arc::from(tokens),
+                            footer,
                         });
                         this.code_job = None;
                         this.code_task = None;
@@ -1036,7 +1067,10 @@ impl Lyrics {
                                 fingerprint: fp,
                                 dialect,
                                 origin: CodeOrigin::Ai,
+                                uses_romanized,
+                                header,
                                 lines: Arc::from(tokens),
+                                footer,
                             });
                             this.code_job = None;
                             this.code_task = None;
@@ -1249,13 +1283,47 @@ async fn gather(
 }
 
 /// Converts a sheet's primary lines into `(raw_text, is_counter_voice)` pairs preserving indices.
-fn extract_source_lines(lyrics: &Sheet) -> (Vec<String>, Vec<bool>) {
+fn extract_source_lines(
+    lyrics: &Sheet,
+    scripts: Option<RomanizationScripts>,
+) -> (Vec<String>, Vec<bool>, bool) {
     match lyrics {
-        Sheet::Synced { lines } => lines
-            .iter()
-            .map(|line| (line.text.clone(), line.voice.counter()))
-            .unzip(),
-        Sheet::Plain { text, .. } => text.lines().map(|line| (line.to_owned(), false)).unzip(),
+        Sheet::Synced { lines } => {
+            let mut uses_romanized = false;
+            let (texts, backing): (Vec<String>, Vec<bool>) = lines
+                .iter()
+                .map(|line| {
+                    let romanized = scripts.and_then(|scripts| {
+                        let r = line.romanized.as_ref()?;
+                        (scripts.contains(r.writing_system) && !r.text.trim().is_empty())
+                            .then(|| r.text.trim().to_owned())
+                    });
+                    let text = match romanized {
+                        Some(rom) => {
+                            uses_romanized = true;
+                            rom
+                        }
+                        None => line.text.clone(),
+                    };
+                    (text, line.voice.counter())
+                })
+                .unzip();
+            (texts, backing, uses_romanized)
+        }
+        Sheet::Plain { text, romanized } => {
+            let raw_lines: Vec<String> = text.lines().map(ToOwned::to_owned).collect();
+            if let Some(rom) = romanized.as_ref().filter(|r| {
+                scripts.is_some_and(|s| s.contains(r.writing_system)) && !r.text.trim().is_empty()
+            }) {
+                let rom_lines: Vec<String> = rom.text.lines().map(ToOwned::to_owned).collect();
+                if rom_lines.len() == raw_lines.len() {
+                    let backing = vec![false; rom_lines.len()];
+                    return (rom_lines, backing, true);
+                }
+            }
+            let backing = vec![false; raw_lines.len()];
+            (raw_lines, backing, false)
+        }
     }
 }
 

@@ -37,15 +37,19 @@ impl CodeDialect {
 /// Visual contrast tier for a rendered code token so sung lyrics lead the eye.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TokenRole {
-    /// Primary sung words and identifiers (tier 1: full contrast + active glow).
+    /// Primary sung words and identifiers (bright VS Code sky tint + active glow).
     Lyric,
-    /// Quoted lyric phrases inside strings (tier 1: warm highlight).
+    /// Called functions or methods before `(` (bright VS Code yellow + active glow).
+    Function,
+    /// Quoted lyric phrases inside strings (bright VS Code peach + active glow).
     StringLiteral,
-    /// Language scaffolding such as `let`, `match`, `return`, `const` (tier 2: muted tint).
+    /// Types and PascalCase constructors (`Promise`, `void`, `Memory`, `Some`) (soft teal).
+    Type,
+    /// Language scaffolding such as `let`, `match`, `return`, `const`, `await` (muted purple).
     Keyword,
-    /// Backing vocals or inline comments `// ...` (tier 2: muted italic).
+    /// Backing vocals or inline comments `// ...` (muted italic green).
     Comment,
-    /// Punctuation and operators `&`, `::`, `=>`, `{`, `}`, `(`, `)`, `;` (tier 3: dimmed).
+    /// Punctuation and operators `&`, `::`, `=>`, `{`, `}`, `(`, `)`, `;` (dimmed).
     Symbol,
 }
 
@@ -72,6 +76,75 @@ pub struct CodeSheet {
     pub dialect: CodeDialect,
     pub origin: CodeOrigin,
     pub lines: Vec<CodeLine>,
+}
+
+/// Default per-language starter header (`// title — artist`, import/use, function signature `{`)
+/// and closing `}` footer for the top and bottom of a code-style lyrics sheet.
+pub fn starter_pack(title: &str, artist: &str, dialect: CodeDialect) -> (Vec<CodeLine>, CodeLine) {
+    let title_clean = title.trim();
+    let artist_clean = artist.trim();
+    let comment = match (title_clean.is_empty(), artist_clean.is_empty()) {
+        (false, false) => format!("// {title_clean} — {artist_clean}"),
+        (false, true) => format!("// {title_clean}"),
+        (true, false) => format!("// {artist_clean}"),
+        (true, true) => "// now playing".to_owned(),
+    };
+    let slug_words = ascii_slug_words(title_clean);
+    let word_refs: Vec<&str> = slug_words.iter().map(String::as_str).collect();
+    let fn_name = if word_refs.is_empty() {
+        match dialect {
+            CodeDialect::TypeScript => "playSong".to_owned(),
+            CodeDialect::Rust => "play_song".to_owned(),
+        }
+    } else {
+        to_identifier(&word_refs, dialect)
+    };
+    let ts_module = to_identifier(&word_refs, CodeDialect::TypeScript);
+    let ts_module = if ts_module == "verse" {
+        "song"
+    } else {
+        ts_module.as_str()
+    };
+
+    let header_lines = match dialect {
+        CodeDialect::TypeScript => [
+            comment,
+            format!("import {{ memory, feelings }} from \"./{ts_module}\";"),
+            format!("async function {fn_name}(): Promise<void> {{"),
+        ],
+        CodeDialect::Rust => [
+            comment,
+            "use feelings::Memory;".to_owned(),
+            format!("fn {fn_name}() {{"),
+        ],
+    };
+
+    let header = header_lines
+        .into_iter()
+        .enumerate()
+        .map(|(i, line)| tokenize_line(&line, dialect, i == 0))
+        .collect();
+    let footer = tokenize_line("}", dialect, false);
+    (header, footer)
+}
+
+fn ascii_slug_words(title: &str) -> Vec<String> {
+    let stripped = title
+        .split(&['(', '[', '-'][..])
+        .next()
+        .unwrap_or(title)
+        .trim();
+    stripped
+        .split_whitespace()
+        .filter_map(|word| {
+            let cleaned: String = word
+                .chars()
+                .filter(|ch| ch.is_ascii_alphanumeric())
+                .collect();
+            (!cleaned.is_empty()).then_some(cleaned)
+        })
+        .take(4)
+        .collect()
 }
 
 /// Stable 64-bit FNV-1a digest of source lines so cache entries invalidate on lyrics edits.
@@ -215,8 +288,13 @@ pub fn tokenize_line(code: &str, dialect: CodeDialect, force_comment: bool) -> C
             })
             .map_or(rest.len(), |(offset, _)| offset);
         let word = &rest[..end];
+        let after = rest[end..].trim_start();
         let role = if is_keyword(word, dialect) {
             TokenRole::Keyword
+        } else if is_type_name(word, dialect) {
+            TokenRole::Type
+        } else if after.starts_with('(') || after.starts_with("::<") || after.starts_with("!(") {
+            TokenRole::Function
         } else {
             TokenRole::Lyric
         };
@@ -306,10 +384,10 @@ fn is_keyword(word: &str, dialect: CodeDialect) -> bool {
                 | "false"
                 | "export"
                 | "import"
+                | "from"
                 | "type"
                 | "interface"
                 | "typeof"
-                | "void"
         ),
         CodeDialect::Rust => matches!(
             word,
@@ -333,21 +411,28 @@ fn is_keyword(word: &str, dialect: CodeDialect) -> bool {
                 | "trait"
                 | "use"
                 | "mod"
+                | "crate"
                 | "self"
                 | "Self"
                 | "true"
                 | "false"
-                | "Some"
-                | "None"
-                | "Ok"
-                | "Err"
-                | "Option"
-                | "Result"
-                | "Box"
-                | "Vec"
                 | "unreachable"
         ),
     }
+}
+
+fn is_type_name(word: &str, dialect: CodeDialect) -> bool {
+    let builtin = match dialect {
+        CodeDialect::TypeScript => matches!(word, "void" | "Promise"),
+        CodeDialect::Rust => matches!(
+            word,
+            "Some" | "None" | "Ok" | "Err" | "Option" | "Result" | "Box" | "Vec"
+        ),
+    };
+    builtin
+        || (word.len() > 1
+            && word.chars().next().is_some_and(char::is_uppercase)
+            && !word.chars().all(char::is_uppercase))
 }
 
 pub fn format_line_varied(raw: &str, backing: bool, dialect: CodeDialect, index: usize) -> String {
