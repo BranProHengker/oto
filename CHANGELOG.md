@@ -7,6 +7,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.3.5] - 2026-11-30
+
+### Changed
+
+- Reworked both the offline Code Mode formatter (`code.rs`) and AI rewriter prompt (`code_ai.rs`) to express lyrics primarily through natural clause-split dot-chains and nested calls (e.g. `we.getMarried(in.ourHead);`) with sparse contextual control flow instead of repeating `await`/`return` or wrapping lines in strings.
+- Versioned `lyrics_code` cache keys (`typescript:v2` / `rust:v2`) so previously cached wrappers invalidate automatically on upgrade.
+
 ## [2.3.4] - 2026-11-29
 
 ### Fixed

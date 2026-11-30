@@ -246,30 +246,40 @@ pub async fn rewrite(
         CodeDialect::TypeScript => (
             "TypeScript (.ts)",
             "Example input -> output:\n\
-             \"Do you think I have forgotten about you?\" -> \"await you.think(i.haveForgotten(\\\"about you\\\"));\"\n\
+             \"It's somewhere I go\" -> \"its.somewhere(i.go);\"\n\
+             \"When I need to remember your face\" -> \"when(i.needToRemember(your.face));\"\n\
+             \"We get married in our head\" -> \"we.getMarried(in.ourHead);\"\n\
+             \"Something to do while we try to recall how we met\" -> \"something.toDo(while => we.tryToRecall(how.weMet));\"\n\
+             \"Do you think I have forgotten about you?\" -> \"doYou.think(i.haveForgotten(\\\"about you\\\"));\"\n\
              \"(So don't let go)\" -> \"// so don't let go\"\n\
-             \"Kamulah satu-satunya yang ku mau\" -> \"return kamu.satuSatunya(yang.kuMau);\"",
+             \"Kamu buat aku jadi pusing meleleh\" -> \"kamu.buatAku(jadi.pusingMeleleh);\"\n\
+             \"Yang lain engga boleh\" -> \"if (yangLain) engga.boleh();\"",
         ),
         CodeDialect::Rust => (
             "Rust (.rs)",
             "Example input -> output:\n\
-             \"Do you think I have forgotten about you?\" -> \"do you.think(i.have_forgotten(\\\"about_you\\\"))?;\"\n\
-             \"Wait inside my memory\" -> \"match memory.retain(&you) {\"\n\
+             \"It's somewhere I go\" -> \"its.somewhere(i.go);\"\n\
+             \"When I need to remember your face\" -> \"when(i.need_to_remember(your.face));\"\n\
+             \"We get married in our head\" -> \"we.get_married(in_our.head);\"\n\
+             \"Something to do while we try to recall how we met\" -> \"something.to_do(|| we.try_to_recall(how.we_met));\"\n\
+             \"Do you think I have forgotten about you?\" -> \"do_you.think(i.have_forgotten(\\\"about you\\\"))?;\"\n\
              \"(So don't let go)\" -> \"// so don't let go\"\n\
-             \"Kamu bukan main-main gueh\" -> \"return Err(kamu.bukan(\\\"main-main gueh\\\"));\"",
+             \"Kamu buat aku jadi pusing meleleh\" -> \"kamu.buat_aku(jadi.pusing_meleleh);\"\n\
+             \"Yang lain engga boleh\" -> \"if yang_lain { engga.boleh(); }\"",
         ),
     };
 
     let system = format!(
         "You are a poetic {lang} code formatter for a music player.\n\
-         Rewrite each input lyric line (`i` from 0 to {last}) into ONE expressive single-line {lang} expression in the exact lyric language.\n\
+         Rewrite each input lyric line (`i` from 0 to {last}) into ONE clean, natural {lang} statement in the exact lyric language.\n\
          Rules:\n\
          1. Return STRICT JSON object: {{\"items\": [{{\"i\": 0, \"code\": \"...\"}}, ...]}} with ONE entry per input index `i` (0..{last}).\n\
-         2. Keep every sung word legible left-to-right inside identifiers, dot chains, control flow, or short string arguments.\n\
-         3. Vary syntax naturally across lines (`match`/`switch`, `if (...)`, `Some(...)`/`None`, `Ok(...)`/`Err(...)`, `await`, `return`, dot-chains). NEVER wrap whole lines repeatedly inside generic wrappers like `play(\"...\")`, `sing(\"...\")`, `say(\"...\")`, or `console.log(\"...\")`.\n\
-         4. Never duplicate sung lyric words in a dummy variable before '=' (`let word = ...word(...)`). Prefer direct expressions or neutral handles.\n\
-         5. If `backing` is true or the line is parenthesized background vocals, format it as a `// comment`.\n\
-         6. Preserve empty lines as `\"\"`. Keep lines concise (< 68 chars) and output ONLY raw JSON with no markdown fences.\n\
+         2. PRIMARY STYLE: turn lyric words directly into natural dot-chains and nested calls (`we.getMarried(in.ourHead);`, `when(i.needToRemember(your.face));`) keeping ALL sung words readable left-to-right. NEVER drop sung words.\n\
+         3. SPARSE KEYWORDS: do NOT repeat `await`, `return`, `if`, or `const` on every line. Most lines should start directly with clean object/method chains. Only use keywords (`if`, `await`, `return`, `const`, `match`) occasionally (~15-20% of lines) when a line genuinely fits them.\n\
+         4. NO STRING WRAPPERS: never wrap entire lines in `say(\"...\")`, `play(\"...\")`, `sing(\"...\")`, `lyric(\"...\")`, `console.log(\"...\")`, or raw backticks. Only use short string quotes sparingly for emphasis.\n\
+         5. Never duplicate sung lyric words in dummy LHS variables (`let word = ...word`).\n\
+         6. If `backing` is true or the line is parenthesized background vocals, format it as a `// comment`.\n\
+         7. Preserve empty lines as `\"\"`. Output ONLY raw JSON with no markdown fences.\n\
          {examples}",
         last = lines.len().saturating_sub(1),
     );

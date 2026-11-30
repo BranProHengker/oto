@@ -1,5 +1,3 @@
-use std::fmt::Write as _;
-
 use serde::{Deserialize, Serialize};
 
 /// Target programming language for code-style lyrics rewriting and syntax tokenization.
@@ -365,7 +363,6 @@ pub fn format_line_varied(raw: &str, backing: bool, dialect: CodeDialect, index:
     }
 
     let is_question = trimmed.ends_with('?');
-    let is_exclaim = trimmed.ends_with('!');
     let is_negation = has_negation(trimmed);
     let clean = trimmed.trim_end_matches(['?', '!', '.', ',']).trim();
     if clean.is_empty() {
@@ -373,123 +370,215 @@ pub fn format_line_varied(raw: &str, backing: bool, dialect: CodeDialect, index:
     }
 
     let words: Vec<&str> = clean.split_whitespace().collect();
-    let camel = |slice: &[&str]| to_identifier(slice, dialect);
-    let quoted = |slice: &[&str]| escape_string(&slice.join(" "));
+    let id = |slice: &[&str]| to_identifier(slice, dialect);
 
     if words.len() == 1 {
-        let id = camel(&words);
+        let one = id(&words);
         return match dialect {
-            CodeDialect::TypeScript if is_question => format!("await {id}();"),
-            CodeDialect::TypeScript if is_exclaim => format!("throw {id}();"),
-            CodeDialect::TypeScript => format!("{id}();"),
-            CodeDialect::Rust if is_question => format!("{id}()?;"),
-            CodeDialect::Rust if is_exclaim => format!("assert!({id}());"),
-            CodeDialect::Rust => format!("{id}();"),
+            CodeDialect::Rust if is_question => format!("{one}()?;"),
+            _ => format!("{one}();"),
         };
     }
 
     if words.len() == 2 {
-        let first = camel(&words[..1]);
-        let second = camel(&words[1..2]);
+        let first = id(&words[..1]);
+        let second = id(&words[1..2]);
         return match dialect {
-            CodeDialect::TypeScript if is_question => format!("await {first}.{second}();"),
-            CodeDialect::TypeScript if index % 4 == 2 => {
-                format!("return {first}.{second}();")
+            CodeDialect::TypeScript if index % 7 == 5 => {
+                format!("const {first} = {second};")
             }
-            CodeDialect::TypeScript => format!("{first}.{second}();"),
             CodeDialect::Rust if is_question => format!("{first}.{second}()?;"),
-            CodeDialect::Rust if index % 4 == 2 => {
-                format!("Some({first}.{second}())")
-            }
-            CodeDialect::Rust => format!("{first}.{second}();"),
+            _ => format!("{first}.{second}();"),
         };
     }
 
-    let first_word = words[0].to_ascii_lowercase();
+    let first_lower = words[0].to_ascii_lowercase();
     if matches!(
-        first_word.as_str(),
-        "if" | "when"
+        first_lower.as_str(),
+        "if" | "when" | "while" | "kalau" | "jika" | "saat" | "ketika" | "bila"
+    ) && words.len() >= 3
+    {
+        let inner = nest_clauses(&words[1..], dialect);
+        let head = id(&words[..1]);
+        return match dialect {
+            CodeDialect::TypeScript if matches!(first_lower.as_str(), "if" | "kalau" | "jika") => {
+                format!("if ({inner});")
+            }
+            _ => format!("{head}({inner});"),
+        };
+    }
+
+    if matches!(
+        first_lower.as_str(),
+        "wait" | "waiting" | "hope" | "hoping" | "tunggu" | "menunggu"
+    ) && index % 3 == 0
+    {
+        let expr = nest_clauses(&words, dialect);
+        return match dialect {
+            CodeDialect::TypeScript => format!("await {expr};"),
+            CodeDialect::Rust => format!("{expr}.await;"),
+        };
+    }
+
+    if is_negation && index % 4 == 1 {
+        let expr = nest_clauses(&words, dialect);
+        return match dialect {
+            CodeDialect::TypeScript => format!("return {expr} ?? null;"),
+            CodeDialect::Rust => format!("return Err({expr});"),
+        };
+    }
+
+    let expr = nest_clauses(&words, dialect);
+    match dialect {
+        CodeDialect::Rust if is_question => format!("{expr}?;"),
+        _ => format!("{expr};"),
+    }
+}
+
+fn nest_clauses(words: &[&str], dialect: CodeDialect) -> String {
+    let clauses = split_clauses(words);
+    build_chain(&clauses, dialect)
+}
+
+fn split_clauses<'a>(words: &[&'a str]) -> Vec<&'a [&'a str]> {
+    if words.len() <= 3 {
+        return vec![words];
+    }
+
+    let mut clauses: Vec<&[&str]> = Vec::new();
+    let mut start = 0usize;
+    for idx in 2..words.len() {
+        let remaining = words.len() - idx;
+        if remaining < 2 {
+            break;
+        }
+        let lower = words[idx].to_ascii_lowercase();
+        let at_boundary = is_clause_starter(lower.as_str()) || (idx - start >= 4);
+        if at_boundary && idx - start >= 2 {
+            clauses.push(&words[start..idx]);
+            start = idx;
+            if clauses.len() == 2 {
+                break;
+            }
+        }
+    }
+    if start < words.len() {
+        clauses.push(&words[start..]);
+    }
+    if clauses.len() == 1 && words.len() >= 4 {
+        let mid = words.len() / 2;
+        return vec![&words[..mid], &words[mid..]];
+    }
+    clauses
+}
+
+fn build_chain(clauses: &[&[&str]], dialect: CodeDialect) -> String {
+    let Some((first, rest)) = clauses.split_first() else {
+        return String::new();
+    };
+    let head = dot_pair(first, dialect);
+    if rest.is_empty() {
+        return format!("{head}()");
+    }
+
+    let inner = build_chain(rest, dialect);
+    let inner_trimmed = inner.strip_suffix("()").unwrap_or(&inner);
+    let first_of_next = rest[0][0].to_ascii_lowercase();
+    if matches!(
+        first_of_next.as_str(),
+        "while" | "that" | "how" | "biar" | "agar"
+    ) && clauses.len() >= 2
+    {
+        return match dialect {
+            CodeDialect::TypeScript
+                if (first_of_next == "while" || first_of_next == "that") && rest[0].len() > 1 =>
+            {
+                let mut combined = Vec::with_capacity(rest.len());
+                combined.push(&rest[0][1..]);
+                combined.extend_from_slice(&rest[1..]);
+                let tail = build_chain(&combined, dialect);
+                let body = tail.strip_suffix("()").unwrap_or(&tail);
+                format!("{head}({first_of_next} => {body})")
+            }
+            CodeDialect::Rust if rest.len() >= 2 => format!("{head}(|| {inner_trimmed})"),
+            _ => format!("{head}({inner_trimmed})"),
+        };
+    }
+    format!("{head}({inner_trimmed})")
+}
+
+fn dot_pair(words: &[&str], dialect: CodeDialect) -> String {
+    match words.len() {
+        0 => String::new(),
+        1 => to_identifier(words, dialect),
+        2 => format!(
+            "{}.{}",
+            to_identifier(&words[..1], dialect),
+            to_identifier(&words[1..2], dialect)
+        ),
+        _ => {
+            let split = if words[0].len() <= 3 && words.len() >= 4 {
+                2
+            } else {
+                1
+            };
+            format!(
+                "{}.{}",
+                to_identifier(&words[..split], dialect),
+                to_identifier(&words[split..], dialect)
+            )
+        }
+    }
+}
+
+fn is_clause_starter(word: &str) -> bool {
+    matches!(
+        word,
+        "i" | "you"
+            | "we"
+            | "they"
+            | "he"
+            | "she"
+            | "it"
+            | "in"
+            | "on"
+            | "at"
+            | "to"
+            | "for"
+            | "of"
+            | "with"
+            | "about"
+            | "that"
+            | "how"
+            | "when"
             | "while"
-            | "since"
-            | "until"
-            | "unless"
-            | "kalau"
-            | "jika"
-            | "saat"
-            | "ketika"
-            | "bila"
-            | "waktu"
+            | "where"
+            | "if"
+            | "so"
+            | "and"
+            | "but"
+            | "or"
+            | "aku"
+            | "kamu"
+            | "kita"
+            | "kau"
+            | "yang"
+            | "di"
+            | "ke"
+            | "dari"
+            | "untuk"
+            | "jadi"
+            | "cuma"
+            | "buat"
+            | "mau"
+            | "ada"
+            | "sama"
             | "karena"
             | "biar"
-    ) && words.len() >= 4
-    {
-        let obj = camel(&words[1..2]);
-        let method = camel(&words[2..3]);
-        let arg = quoted(&words[3..]);
-        return match dialect {
-            CodeDialect::TypeScript => format!("if ({obj}.{method}(\"{arg}\"))"),
-            CodeDialect::Rust => format!("if {obj}.{method}(\"{arg}\")"),
-        };
-    }
-
-    let split_at = if words.len() >= 5 { 2 } else { 1 };
-    let head = camel(&words[..1]);
-    let call = camel(&words[1..=split_at.min(words.len() - 2)]);
-    let arg_start = 1 + split_at.min(words.len() - 2);
-    let tail = quoted(&words[arg_start..]);
-
-    let mut out = String::new();
-    match dialect {
-        CodeDialect::TypeScript => {
-            if is_question {
-                let _ = write!(out, "await {head}.{call}(\"{tail}\") ?? null;");
-            } else if is_negation {
-                let _ = write!(out, "return {head}.{call}(\"{tail}\") ?? undefined;");
-            } else if is_exclaim {
-                let _ = write!(out, "return {head}.{call}(\"{tail}\")!;");
-            } else {
-                match index % 4 {
-                    0 => {
-                        let _ = write!(out, "{head}.{call}(\"{tail}\");");
-                    }
-                    1 => {
-                        let _ = write!(out, "await {head}.{call}(\"{tail}\");");
-                    }
-                    2 => {
-                        let _ = write!(out, "return {head}.{call}(\"{tail}\");");
-                    }
-                    _ => {
-                        let _ = write!(out, "if ({head}) {call}(\"{tail}\");");
-                    }
-                }
-            }
-        }
-        CodeDialect::Rust => {
-            if is_question {
-                let _ = write!(out, "{head}.{call}(\"{tail}\")?;");
-            } else if is_negation {
-                let _ = write!(out, "return Err({head}.{call}(\"{tail}\"));");
-            } else if is_exclaim {
-                let _ = write!(out, "Some({head}.{call}(\"{tail}\"))");
-            } else {
-                match index % 4 {
-                    0 => {
-                        let _ = write!(out, "{head}.{call}(\"{tail}\");");
-                    }
-                    1 => {
-                        let _ = write!(out, "match {head} {{ _ => {call}(\"{tail}\") }}");
-                    }
-                    2 => {
-                        let _ = write!(out, "return Ok({head}.{call}(\"{tail}\"));");
-                    }
-                    _ => {
-                        let _ = write!(out, "{head}.{call}(\"{tail}\").await;");
-                    }
-                }
-            }
-        }
-    }
-    out
+            | "agar"
+            | "saat"
+            | "kalau"
+    )
 }
 
 fn has_negation(line: &str) -> bool {
@@ -551,8 +640,4 @@ fn to_identifier(words: &[&str], dialect: CodeDialect) -> String {
             out
         }
     }
-}
-
-fn escape_string(value: &str) -> String {
-    value.replace('\\', "\\\\").replace('"', "\\\"")
 }

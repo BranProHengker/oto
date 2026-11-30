@@ -904,6 +904,7 @@ impl Lyrics {
         self.code_job = Some(job.clone());
 
         let cache = self.store.cache().clone();
+        let cache_dialect = format!("{}:v2", dialect.id());
         let io = self.io.clone();
         let config = self.ai_config.clone();
         let cooldown = self.code_cooldown_until;
@@ -913,10 +914,11 @@ impl Lyrics {
         self.code_task = Some(cx.spawn(async move |this, cx| {
             let read_cache = cache.clone();
             let cache_key = key.clone();
+            let read_dialect = cache_dialect.clone();
             let cached = io
                 .spawn(async move {
                     tokio::task::spawn_blocking(move || {
-                        read_cache.code_lyrics(&cache_key, dialect.id(), fp)
+                        read_cache.code_lyrics(&cache_key, &read_dialect, fp)
                     })
                     .await
                     .ok()
@@ -1017,7 +1019,7 @@ impl Lyrics {
                             let _ = tokio::task::spawn_blocking(move || {
                                 save_cache.keep_code_lyrics(
                                     &save_key,
-                                    dialect.id(),
+                                    &cache_dialect,
                                     fp,
                                     stored_at,
                                     &encoded,
