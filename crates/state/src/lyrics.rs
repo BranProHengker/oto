@@ -24,7 +24,7 @@ pub enum LyricsState {
 
 const SAVE_DELAY: Duration = Duration::from_millis(800);
 const CODE_AI_DEBOUNCE: Duration = Duration::from_millis(2500);
-const CODE_AI_COOLDOWN: Duration = Duration::from_secs(300);
+const CODE_AI_COOLDOWN: Duration = Duration::from_secs(30);
 const CODE_CACHE_CAPACITY: usize = 200;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -36,6 +36,7 @@ pub struct ActiveCodeSheet {
     pub uses_romanized: bool,
     pub header: Arc<[CodeLine]>,
     pub lines: Arc<[CodeLine]>,
+    pub interlude: CodeLine,
     pub footer: CodeLine,
 }
 
@@ -912,6 +913,7 @@ impl Lyrics {
         }
 
         let (header, footer) = code::starter_pack(&hit.title, &hit.artist, dialect);
+        let interlude = code::interlude_line(dialect);
         let header: Arc<[CodeLine]> = Arc::from(header);
         let heuristic = code::rewrite_heuristic(&refs, &backing, dialect);
         self.code_sheet = Some(ActiveCodeSheet {
@@ -922,6 +924,7 @@ impl Lyrics {
             uses_romanized,
             header: header.clone(),
             lines: Arc::from(heuristic.lines),
+            interlude: interlude.clone(),
             footer: footer.clone(),
         });
 
@@ -972,6 +975,7 @@ impl Lyrics {
                             uses_romanized,
                             header,
                             lines: Arc::from(tokens),
+                            interlude,
                             footer,
                         });
                         this.code_job = None;
@@ -1070,6 +1074,7 @@ impl Lyrics {
                                 uses_romanized,
                                 header,
                                 lines: Arc::from(tokens),
+                                interlude,
                                 footer,
                             });
                             this.code_job = None;

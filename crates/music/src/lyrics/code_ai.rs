@@ -10,7 +10,9 @@ use super::code::CodeDialect;
 use crate::credentials;
 
 const FOLDER: &str = "ai";
-const REQUEST_WAIT: Duration = Duration::from_secs(30);
+const REQUEST_WAIT: Duration = Duration::from_secs(45);
+/// Chunk long songs so reasoning and JSON output stay comfortably within completion limits.
+const BATCH_LINES: usize = 28;
 
 /// Built-in provider templates speaking the OpenAI Chat Completions wire shape.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -175,6 +177,15 @@ struct ChatRequest<'a> {
     model: &'a str,
     messages: [Message<'a>; 2],
     temperature: f32,
+    max_tokens: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    response_format: Option<ResponseFormat<'a>>,
+}
+
+#[derive(Serialize)]
+struct ResponseFormat<'a> {
+    #[serde(rename = "type")]
+    kind: &'a str,
 }
 
 #[derive(Serialize)]
@@ -229,7 +240,36 @@ pub async fn rewrite(
     if lines.is_empty() {
         return Ok(Vec::new());
     }
+    if lines.len() <= BATCH_LINES {
+        return rewrite_chunk(config, title, artist, lines, backing, dialect).await;
+    }
 
+    let mut out = Vec::with_capacity(lines.len());
+    for start in (0..lines.len()).step_by(BATCH_LINES) {
+        let end = (start + BATCH_LINES).min(lines.len());
+        let chunk_backing = backing.get(start..end).unwrap_or(&[]);
+        let part = rewrite_chunk(
+            config,
+            title,
+            artist,
+            &lines[start..end],
+            chunk_backing,
+            dialect,
+        )
+        .await?;
+        out.extend(part);
+    }
+    Ok(out)
+}
+
+async fn rewrite_chunk(
+    config: &AiConfig,
+    title: &str,
+    artist: &str,
+    lines: &[&str],
+    backing: &[bool],
+    dialect: CodeDialect,
+) -> Result<Vec<String>> {
     let numbered: Vec<Value> = lines
         .iter()
         .enumerate()
@@ -286,8 +326,10 @@ pub async fn rewrite(
     let user = format!("Track: {artist} - {title}\nInput lines:\n{payload}");
 
     let raw = complete(config, &system, &user).await?;
-    align_response(&raw, lines, backing, dialect)
-        .context("ai response did not contain usable code lines")
+    align_response(&raw, lines, backing, dialect).with_context(|| {
+        let preview: String = raw.chars().take(200).collect();
+        format!("ai response did not contain usable code lines: {preview}")
+    })
 }
 
 /// Validates connectivity, endpoint URL, model name, and credentials with a minimal prompt.
@@ -310,26 +352,39 @@ pub async fn test_connection(config: &AiConfig) -> Result<()> {
 async fn complete(config: &AiConfig, system: &str, user: &str) -> Result<String> {
     let base = config.base_url.trim().trim_end_matches('/');
     let url = format!("{base}/chat/completions");
-    let mut request = http().post(&url).json(&ChatRequest {
-        model: config.model.trim(),
-        messages: [
-            Message {
-                role: "system",
-                content: system,
-            },
-            Message {
-                role: "user",
-                content: user,
-            },
-        ],
-        temperature: 0.4,
-    });
     let key = config.api_key.trim();
-    if !key.is_empty() {
-        request = request.bearer_auth(key);
-    }
+    let send = |json_mode: bool| {
+        let mut request = http().post(&url).json(&ChatRequest {
+            model: config.model.trim(),
+            messages: [
+                Message {
+                    role: "system",
+                    content: system,
+                },
+                Message {
+                    role: "user",
+                    content: user,
+                },
+            ],
+            temperature: 0.4,
+            max_tokens: 4096,
+            response_format: json_mode.then_some(ResponseFormat {
+                kind: "json_object",
+            }),
+        });
+        if !key.is_empty() {
+            request = request.bearer_auth(key);
+        }
+        request.send()
+    };
 
-    let response = request.send().await.context("cannot reach ai endpoint")?;
+    let mut response = send(true).await.context("cannot reach ai endpoint")?;
+    if matches!(
+        response.status(),
+        StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY
+    ) {
+        response = send(false).await.context("cannot reach ai endpoint")?;
+    }
     let status = response.status();
     if status == StatusCode::TOO_MANY_REQUESTS {
         return Err(RateLimited.into());
@@ -350,12 +405,26 @@ async fn complete(config: &AiConfig, system: &str, user: &str) -> Result<String>
         .context("ai response held no message text")
 }
 
-fn strip_fences(raw: &str) -> &str {
-    raw.trim()
-        .trim_start_matches("```json")
-        .trim_start_matches("```")
-        .trim_end_matches("```")
-        .trim()
+fn strip_fences(raw: &str) -> String {
+    let without_think = if let Some(after) = raw.rsplit("</think>").next()
+        && raw.contains("<think>")
+    {
+        after
+    } else {
+        raw
+    };
+    let trimmed = without_think.trim();
+    let unfenced = if let Some(start) = trimmed.find("```") {
+        let after_tick = &trimmed[start + 3..];
+        let body = after_tick
+            .strip_prefix("json")
+            .unwrap_or(after_tick)
+            .trim_start_matches(['\r', '\n']);
+        body.split("```").next().unwrap_or(body)
+    } else {
+        trimmed
+    };
+    unfenced.trim().to_owned()
 }
 
 fn slice_object(trimmed: &str) -> Option<&str> {
@@ -365,7 +434,8 @@ fn slice_object(trimmed: &str) -> Option<&str> {
 }
 
 fn has_valid_payload(raw: &str) -> bool {
-    let trimmed = strip_fences(raw);
+    let cleaned = strip_fences(raw);
+    let trimmed = cleaned.as_str();
     let obj = slice_object(trimmed);
     serde_json::from_str::<ItemsEnvelope>(trimmed).is_ok()
         || obj.is_some_and(|s| serde_json::from_str::<ItemsEnvelope>(s).is_ok())
@@ -374,13 +444,63 @@ fn has_valid_payload(raw: &str) -> bool {
         || serde_json::from_str::<Vec<String>>(trimmed).is_ok()
 }
 
+fn recover_partial_items(trimmed: &str, len: usize) -> Vec<Option<String>> {
+    let mut slots: Vec<Option<String>> = vec![None; len];
+    let bytes = trimmed.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'{' {
+            let mut depth = 0usize;
+            let mut in_str = false;
+            let mut escape = false;
+            let mut j = i;
+            let mut found_end = None;
+            while j < bytes.len() {
+                let b = bytes[j];
+                if in_str {
+                    if escape {
+                        escape = false;
+                    } else if b == b'\\' {
+                        escape = true;
+                    } else if b == b'"' {
+                        in_str = false;
+                    }
+                } else if b == b'"' {
+                    in_str = true;
+                } else if b == b'{' {
+                    depth += 1;
+                } else if b == b'}' {
+                    depth -= 1;
+                    if depth == 0 {
+                        found_end = Some(j);
+                        break;
+                    }
+                }
+                j += 1;
+            }
+            if let Some(end) = found_end
+                && let Ok(item) = serde_json::from_str::<IndexedItem>(&trimmed[i..=end])
+                && let Some(slot) = slots.get_mut(item.i)
+                && slot.is_none()
+            {
+                *slot = Some(item.code);
+                i = end + 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    slots
+}
+
 fn align_response(
     raw: &str,
     lines: &[&str],
     backing: &[bool],
     dialect: CodeDialect,
 ) -> Option<Vec<String>> {
-    let trimmed = strip_fences(raw);
+    let cleaned = strip_fences(raw);
+    let trimmed = cleaned.as_str();
     let fallback = |index: usize| {
         super::code::format_line_varied(
             lines[index],
@@ -420,6 +540,20 @@ fn align_response(
                     .collect(),
             );
         }
+    }
+
+    let rescued = recover_partial_items(trimmed, lines.len());
+    if rescued.iter().any(Option::is_some) {
+        return Some(
+            rescued
+                .into_iter()
+                .enumerate()
+                .map(|(index, entry)| match entry {
+                    Some(code) if lines[index].trim().is_empty() || !code.trim().is_empty() => code,
+                    _ => fallback(index),
+                })
+                .collect(),
+        );
     }
 
     let mut arr = serde_json::from_str::<LinesEnvelope>(trimmed)

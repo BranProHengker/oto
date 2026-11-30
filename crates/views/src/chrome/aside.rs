@@ -1425,13 +1425,10 @@ impl Aside {
 
         // aim before reading
         if let Some(lines) = &lines {
-            let header_rows = usize::from(code_sheet.is_some());
-            let live = active_lyrics_row(lines, position)
-                .map(|row| row + header_rows)
-                .or_else(|| {
-                    (header_rows > 0 && lines.first().is_some_and(|first| position < first.start))
-                        .then_some(0)
-                });
+            let live = match code_sheet.is_some() {
+                true => code_active_lyrics_row(lines, position),
+                false => active_lyrics_row(lines, position),
+            };
             let focus = match self.pinning {
                 Some(row) if Some(row) != live => Some(row),
                 _ => {
@@ -1549,14 +1546,26 @@ impl Aside {
                 if hazing && scroll.bounds_for_item(0).is_none() {
                     window.request_animation_frame();
                 }
-                let mut rendered = Vec::with_capacity(
-                    lyric_row_count(lines) + if code_sheet.is_some() { 3 } else { 1 },
-                );
+                let mut rendered = Vec::with_capacity(match code_sheet.is_some() {
+                    true => code_lyric_row_count(lines) + 2,
+                    false => lyric_row_count(lines) + 1,
+                });
 
                 if let Some(sheet) = &code_sheet {
-                    let intro_active = active_line.is_none()
-                        && instrumental_line.is_none()
-                        && lines.first().is_some_and(|first| position < first.start);
+                    let first_start = lines
+                        .first()
+                        .map_or(std::time::Duration::ZERO, |first| first.start);
+                    let intro_active = lines.first().is_some_and(|first| position < first.start);
+                    let intro_progress = if !intro_active {
+                        1.0
+                    } else if first_start > std::time::Duration::ZERO {
+                        progress_between(std::time::Duration::ZERO, first_start, position)
+                    } else {
+                        1.0
+                    };
+                    if intro_active && singing {
+                        self.keep_moving(window, cx);
+                    }
                     let along = viewport_along(&scroll, 0, view, drag.downward);
                     let drift = self.dragged(0, along, drag);
                     drifting |= drift.is_some();
@@ -1564,11 +1573,16 @@ impl Aside {
                     self.settled.push(!intro_active);
                     let pack = div()
                         .id("code-starter-pack")
+                        .role(Role::Button)
+                        .cursor_pointer()
                         .w_full()
                         .px(verse_pad)
                         .py(verse * VERSE_PADDING)
                         .font_family(CODE_FONT)
-                        .text_size(verse * CODE_SCALE)
+                        .text_size(match intro_active {
+                            true => active_verse_size(verse) * CODE_SCALE,
+                            false => verse * CODE_SCALE,
+                        })
                         .line_height(line_height)
                         .font_weight(match intro_active {
                             true => FontWeight::SEMIBOLD,
@@ -1577,12 +1591,16 @@ impl Aside {
                         .flex()
                         .flex_col()
                         .gap_1()
-                        .children(
-                            sheet
-                                .header
-                                .iter()
-                                .map(|line| code_header_line(line, intro_active, &theme)),
-                        );
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.seek_verse(0, std::time::Duration::ZERO, cx);
+                        }))
+                        .children(code_starter_pack_lines(
+                            &sheet.header,
+                            intro_active,
+                            singing,
+                            intro_progress,
+                            &sung,
+                        ));
                     rendered.push(adrift(pack, translation, false, window));
                 }
 
@@ -1609,7 +1627,7 @@ impl Aside {
                         (false, false) => depth,
                     };
                     let haze = |depth: f32| clearing(verse_touch, depth);
-                    if has_instrumental {
+                    if has_instrumental && !(code_sheet.is_some() && index == 0) {
                         let notes_row = rendered.len();
                         self.settled.push(false);
                         if singing && instrumental_line == Some(index) {
@@ -1626,25 +1644,43 @@ impl Aside {
                             ),
                             false => 0.,
                         };
-                        // Like a verse, the hover tint sits on the notes so it ends where they do.
-                        let glyphs = instrumental_row(
-                            instrumental_progress,
-                            instrumental_has_passed,
-                            verse,
-                            &theme,
-                        )
-                        .px(verse_pad)
-                        .rounded(theme.radius)
-                        .when(notes_touch.warmth > 0., |this| {
-                            this.bg(theme.table_hover.opacity(notes_touch.warmth))
-                        });
+                        let break_active = instrumental_line == Some(index);
+                        let glyphs = match &code_sheet {
+                            Some(sheet) => code_token_row(
+                                &sheet.interlude,
+                                break_active,
+                                instrumental_has_passed,
+                                singing && break_active,
+                                instrumental_progress,
+                                Voice::Lead,
+                                &sung,
+                            )
+                            .font_family(CODE_FONT)
+                            .text_size(verse * CODE_SCALE)
+                            .px(verse_pad)
+                            .pl(verse_pad + verse * 1.1)
+                            .py(verse * VERSE_PADDING)
+                            .rounded(theme.radius)
+                            .when(notes_touch.warmth > 0., |this| {
+                                this.bg(theme.table_hover.opacity(notes_touch.warmth))
+                            }),
+                            None => instrumental_row(
+                                instrumental_progress,
+                                instrumental_has_passed,
+                                verse,
+                                &theme,
+                            )
+                            .px(verse_pad)
+                            .rounded(theme.radius)
+                            .when(notes_touch.warmth > 0., |this| {
+                                this.bg(theme.table_hover.opacity(notes_touch.warmth))
+                            }),
+                        };
                         let notes = div()
                             .id(("instrumental", index))
                             .role(Role::Button)
                             .aria_label(t!("lyrics-instrumental-break"))
-                            .when(instrumental_line == Some(index), |this| {
-                                this.aria_selected(true)
-                            })
+                            .when(break_active, |this| this.aria_selected(true))
                             .w_full()
                             .flex()
                             .cursor_pointer()
@@ -2307,7 +2343,10 @@ impl Aside {
 
         let (over, under) = match &lines {
             Some(lines) => self.verse_slack(
-                lyric_row_count(lines) + usize::from(code_sheet.is_some()),
+                match code_sheet.is_some() {
+                    true => code_lyric_row_count(lines),
+                    false => lyric_row_count(lines),
+                },
                 window,
                 cx,
             ),
@@ -3233,6 +3272,59 @@ pub(crate) fn code_header_line(code: &CodeLine, active: bool, theme: &ui::Theme)
     code_token_row(code, active, !active, false, 1.0, Voice::Lead, &sung)
 }
 
+fn code_starter_pack_lines(
+    header: &[CodeLine],
+    intro_active: bool,
+    singing: bool,
+    intro_progress: f32,
+    sung: &Sung,
+) -> Vec<Div> {
+    if !intro_active {
+        return header
+            .iter()
+            .map(|line| code_token_row(line, false, true, false, 1.0, Voice::Lead, sung))
+            .collect();
+    }
+
+    let weights: Vec<f32> = header
+        .iter()
+        .map(|line| line.text.chars().count().max(1) as f32)
+        .collect();
+    let total: f32 = weights.iter().sum::<f32>().max(1.0);
+    let mut active_line_idx = header.len().saturating_sub(1);
+    let mut acc = 0.0f32;
+    for (i, w) in weights.iter().enumerate() {
+        acc += w;
+        if intro_progress < acc / total {
+            active_line_idx = i;
+            break;
+        }
+    }
+
+    let mut before = 0.0f32;
+    header
+        .iter()
+        .enumerate()
+        .map(|(i, line)| {
+            let start = before / total;
+            before += weights[i];
+            let end = before / total;
+            let span = (end - start).max(0.001);
+            let line_progress = ((intro_progress - start) / span).clamp(0.0, 1.0);
+            let line_singing = singing && i == active_line_idx;
+            code_token_row(
+                line,
+                true,
+                false,
+                line_singing,
+                line_progress,
+                Voice::Lead,
+                sung,
+            )
+        })
+        .collect()
+}
+
 fn code_passive_line(code: &CodeLine, theme: &ui::Theme) -> Div {
     let sung = Sung {
         karaoke: false,
@@ -3318,9 +3410,12 @@ fn code_token_row(
         let role_color = code_role_color(role, theme);
         let role_dim = matches!(
             role,
-            TokenRole::Keyword | TokenRole::Type | TokenRole::Symbol | TokenRole::Comment
+            TokenRole::Keyword | TokenRole::Type | TokenRole::Symbol
         );
-        let glow = active && singing && sung.preset.has_glow() && effects() && !role_dim;
+        let is_comment = role == TokenRole::Comment;
+        let dim_opacity = if is_comment { 0.45 } else { 0.68 };
+        let glow =
+            active && singing && sung.preset.has_glow() && effects() && !role_dim && !is_comment;
 
         if !active || role_dim {
             let color = role_color.opacity(base_alpha);
@@ -3340,7 +3435,7 @@ fn code_token_row(
                 .relative()
                 .flex_none()
                 .text_color(color)
-                .when(role == TokenRole::Comment, |this| this.italic())
+                .when(is_comment, |this| this.italic())
                 .child(SharedString::from(text.to_owned()))
                 .when(show_caret, |this| {
                     this.child(code_caret(theme, caret_start))
@@ -3355,7 +3450,13 @@ fn code_token_row(
             let t_start = seen_chars as f32 / total_chars as f32;
             let t_end = ((seen_chars + len) as f32 / total_chars as f32).max(t_start + 0.001);
             let share = ((progress - t_start) / (t_end - t_start)).clamp(0.0, 1.0);
-            children.push(code_preset_token(text, role_color, share, sung));
+            children.push(code_preset_token(
+                text,
+                role_color,
+                share,
+                !is_comment,
+                sung,
+            ));
             seen_chars += len;
             continue;
         }
@@ -3366,12 +3467,14 @@ fn code_token_row(
             if caret_end {
                 cursor_drawn = true;
             }
-            children.push(code_lit_span(
+            let span = code_lit_span(
                 text,
                 role_color,
                 glow,
+                is_comment,
                 caret_end.then(|| code_caret(theme, false)),
-            ));
+            );
+            children.push(span);
         } else if seen_chars >= revealed {
             let caret_start = singing && !cursor_drawn;
             if caret_start {
@@ -3381,7 +3484,8 @@ fn code_token_row(
                 div()
                     .relative()
                     .flex_none()
-                    .text_color(role_color.opacity(0.68))
+                    .text_color(role_color.opacity(dim_opacity))
+                    .when(is_comment, |this| this.italic())
                     .child(SharedString::from(text.to_owned()))
                     .when(caret_start, |this| this.child(code_caret(theme, true)))
                     .into_any_element(),
@@ -3398,7 +3502,7 @@ fn code_token_row(
                     cursor_drawn = true;
                     code_caret(theme, false)
                 });
-                children.push(code_lit_span(head, role_color, glow, caret));
+                children.push(code_lit_span(head, role_color, glow, is_comment, caret));
             }
             if !tail.is_empty() {
                 let caret = (singing && !cursor_drawn).then(|| {
@@ -3409,7 +3513,8 @@ fn code_token_row(
                     div()
                         .relative()
                         .flex_none()
-                        .text_color(role_color.opacity(0.68))
+                        .text_color(role_color.opacity(dim_opacity))
+                        .when(is_comment, |this| this.italic())
                         .child(SharedString::from(tail.to_owned()))
                         .when_some(caret, |this, caret| this.child(caret))
                         .into_any_element(),
@@ -3436,6 +3541,7 @@ fn code_lit_span(
     text: &str,
     color: gpui::Hsla,
     glow: bool,
+    italic: bool,
     caret: Option<gpui::AnyElement>,
 ) -> gpui::AnyElement {
     let label = SharedString::from(text.to_owned());
@@ -3443,6 +3549,7 @@ fn code_lit_span(
         .relative()
         .flex_none()
         .text_color(color)
+        .when(italic, |this| this.italic())
         .when(glow, |this| {
             this.child(
                 div()
@@ -3458,13 +3565,19 @@ fn code_lit_span(
         .into_any_element()
 }
 
-fn code_preset_token(text: &str, color: gpui::Hsla, share: f32, sung: &Sung) -> gpui::AnyElement {
+fn code_preset_token(
+    text: &str,
+    color: gpui::Hsla,
+    share: f32,
+    allow_glow: bool,
+    sung: &Sung,
+) -> gpui::AnyElement {
     let chars: Vec<char> = text.chars().collect();
     let count = chars.len();
     if count <= 1 || (!sung.preset.is_word_rising() && !sung.preset.has_wave_lift()) {
         let opacity = 0.68 + 0.32 * smoothstep(share);
-        let glow = sung.preset.has_glow() && effects() && share > 0.0;
-        return code_lit_span(text, color.opacity(opacity), glow, None);
+        let glow = allow_glow && sung.preset.has_glow() && effects() && share > 0.0;
+        return code_lit_span(text, color.opacity(opacity), glow, !allow_glow, None);
     }
 
     let n = count as f32;
@@ -3472,7 +3585,7 @@ fn code_preset_token(text: &str, color: gpui::Hsla, share: f32, sung: &Sung) -> 
     let is_rising = sung.preset.is_word_rising();
     let has_wave = sung.preset.has_wave_lift();
     let wave_radius = 1.8 * w;
-    let glow_on = sung.preset.has_glow() && effects();
+    let glow_on = allow_glow && sung.preset.has_glow() && effects();
 
     let char_els: Vec<gpui::AnyElement> = chars
         .into_iter()
@@ -3524,6 +3637,7 @@ fn code_preset_token(text: &str, color: gpui::Hsla, share: f32, sung: &Sung) -> 
                         .layer_scale_origin(gpui::point(0.5, 0.8))
                 })
                 .text_color(color.opacity(opacity))
+                .when(!allow_glow, |this| this.italic())
                 .when(glow_on && through > 0.0, |this| {
                     this.child(
                         div()
@@ -5102,6 +5216,34 @@ fn active_lyrics_row(lines: &[music::LyricsLine], position: std::time::Duration)
     }
     let index = active_instrumental(lines, position)?;
     line_row(lines, index).checked_sub(1)
+}
+
+fn code_lyric_row_count(lines: &[music::LyricsLine]) -> usize {
+    1 + lines.len()
+        + (1..lines.len())
+            .filter(|index| instrumental_gap_before(lines, *index) >= INSTRUMENTAL_BREAK)
+            .count()
+}
+
+fn code_line_row(lines: &[music::LyricsLine], index: usize) -> usize {
+    1 + index
+        + (1..=index)
+            .filter(|line| instrumental_gap_before(lines, *line) >= INSTRUMENTAL_BREAK)
+            .count()
+}
+
+fn code_active_lyrics_row(
+    lines: &[music::LyricsLine],
+    position: std::time::Duration,
+) -> Option<usize> {
+    if let Some(index) = sung_line(lines, position) {
+        return Some(code_line_row(lines, index));
+    }
+    if lines.first().is_some_and(|first| position < first.start) {
+        return Some(0);
+    }
+    let index = active_instrumental(lines, position)?;
+    code_line_row(lines, index).checked_sub(1)
 }
 
 fn sung_line(lines: &[music::LyricsLine], position: std::time::Duration) -> Option<usize> {

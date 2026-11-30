@@ -128,6 +128,15 @@ pub fn starter_pack(title: &str, artist: &str, dialect: CodeDialect) -> (Vec<Cod
     (header, footer)
 }
 
+/// Code-style placeholder line shown in place of note icons during mid-song instrumental breaks.
+pub fn interlude_line(dialect: CodeDialect) -> CodeLine {
+    let text = match dialect {
+        CodeDialect::TypeScript => "// ... instrumental break ...",
+        CodeDialect::Rust => "// ... instrumental solo ...",
+    };
+    tokenize_line(text, dialect, true)
+}
+
 fn ascii_slug_words(title: &str) -> Vec<String> {
     let stripped = title
         .split(&['(', '[', '-'][..])
