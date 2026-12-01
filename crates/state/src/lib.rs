@@ -81,7 +81,7 @@ pub use playback::{
 pub use profile::Profile;
 pub use queue::{
     Queue, QueueKind, QueuePlacement, QueuePosition, QueueSections, QueueSlot, QueueView, Resume,
-    Stub,
+    Shuffle, Stub,
 };
 pub use remote::{Remote, attach as attach_remote};
 pub use requirements::{Requirement, Requirements};

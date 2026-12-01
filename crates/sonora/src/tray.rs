@@ -343,7 +343,7 @@ fn shown(artwork: Option<Arc<Art>>, cx: &App) -> Shown {
         None => t!("player-nothing-playing").to_string(),
     };
     let song = track.is_some_and(|track| track.id.is_some());
-    let shuffle_on = Sonora::global(cx).queue.read(cx).shuffle();
+    let shuffle_on = Sonora::global(cx).queue.read(cx).shuffle().is_on();
     let repeat_on = playback.repeat() != Repeat::Off;
     Shown {
         artwork,

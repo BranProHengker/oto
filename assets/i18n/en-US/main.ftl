@@ -163,7 +163,7 @@ smart-rules-problem-truth = The rule takes a truth value
 smart-rules-problem-compared = The value does not fit the rule
 smart-rules-problem-boolean = A boolean field takes a truth value
 smart-rules-problem-bad-order = The order is asc or desc
-menu-import-playlist = Import playlist…
+menu-import-playlist = Import playlist or folder…
 menu-import-playlist-link = Import from link…
 playlist-url-placeholder = Paste playlist link (Spotify, YouTube, Apple, Deezer)...
 menu-edit-tags = Edit tags
@@ -1426,6 +1426,7 @@ toast-playlist-imported-partly = Imported { $name }, leaving out { $count ->
        *[other] { $count } songs
     } not in your library
 toast-playlist-import-empty = None of the songs in { $name } are in your library
+toast-playlist-folder-unscanned = { $name } is not one of your music folders
 toast-playlist-exported = Playlist exported
 toast-file-dialog-failed = Could not open the file dialog
 toast-queued-track = { $name } added to the queue
@@ -1588,6 +1589,7 @@ tags-disc = Disc number
 tags-disc-total = Discs in release
 tags-album = Album
 tags-album-artist = Album artist
+tags-album-artists = Album artists
 tags-year = Year
 tags-genre = Genre
 tags-composer = Composer

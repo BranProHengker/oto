@@ -311,26 +311,32 @@ async fn rewrite_chunk(
         CodeDialect::TypeScript => (
             "TypeScript (.ts)",
             "Example input -> output:\n\
-             \"It's somewhere I go\" -> \"const place = somewhere(i.go());\"\n\
-             \"When I need to remember your face\" -> \"if (i.needToRemember) await your.face();\"\n\
-             \"We get married in our head\" -> \"we.getMarried({ in: our.head });\"\n\
-             \"Something to do while we try to recall how we met\" -> \"return something.toDo(() => we.tryToRecall(how.weMet));\"\n\
-             \"Do you think I have forgotten about you?\" -> \"doYou.think<boolean>(i.haveForgotten(you));\"\n\
+             \"It's somewhere I go\" -> \"itsSomewhere(iGo);\"\n\
+             \"When I need to remember your face\" -> \"when(iNeedToRemember(yourFace));\"\n\
+             \"I wanna get it right this time\" -> \"await wanna.getItRight(thisTime);\"\n\
+             \"Cos you're on my mind\" -> \"cos(youreOnMyMind);\"\n\
+             \"We get married in our head\" -> \"we.getMarried({ in: ourHead });\"\n\
+             \"Something to do while we try to recall how we met\" -> \"somethingToDo(() => we.tryToRecall(howWeMet));\"\n\
+             \"Do you think I have forgotten about you?\" -> \"doYou.think(i.haveForgotten(\\\"about you\\\"))?;\"\n\
+             \"Wait and pretend\" -> \"await waitAndPretend();\"\n\
              \"(So don't let go)\" -> \"// so don't let go\"\n\
-             \"Kamu buat aku jadi pusing meleleh\" -> \"const aku = await kamu.buat(jadi.pusingMeleleh);\"\n\
-             \"Yang lain engga boleh\" -> \"if (yangLain) throw engga.boleh();\"",
+             \"Kamu buat aku jadi pusing meleleh\" -> \"await kamu.buatAku(jadiPusingMeleleh);\"\n\
+             \"Yang lain engga boleh\" -> \"if (yangLain) enggaBoleh();\"",
         ),
         CodeDialect::Rust => (
             "Rust (.rs)",
             "Example input -> output:\n\
-             \"It's somewhere I go\" -> \"let place = somewhere(i.go());\"\n\
-             \"When I need to remember your face\" -> \"if i.need_to_remember() { your.face().await; }\"\n\
+             \"It's somewhere I go\" -> \"its_somewhere(i_go);\"\n\
+             \"When I need to remember your face\" -> \"when(i_need_to_remember(your_face));\"\n\
+             \"I wanna get it right this time\" -> \"wanna::get_it_right(this_time).await;\"\n\
+             \"Cos you're on my mind\" -> \"cos(youre_on_my_mind);\"\n\
              \"We get married in our head\" -> \"we.get_married(In::OurHead);\"\n\
-             \"Something to do while we try to recall how we met\" -> \"return something.to_do(|| we.try_to_recall(how.we_met));\"\n\
-             \"Do you think I have forgotten about you?\" -> \"do_you.think(i.have_forgotten(you))?;\"\n\
+             \"Something to do while we try to recall how we met\" -> \"something_to_do(|| we.try_to_recall(how_we_met));\"\n\
+             \"Do you think I have forgotten about you?\" -> \"do_you.think(i.have_forgotten(\\\"about you\\\"))?;\"\n\
+             \"Wait and pretend\" -> \"wait_and_pretend().await;\"\n\
              \"(So don't let go)\" -> \"// so don't let go\"\n\
-             \"Kamu buat aku jadi pusing meleleh\" -> \"let aku = kamu.buat(jadi.pusing_meleleh).await;\"\n\
-             \"Yang lain engga boleh\" -> \"if yang_lain { return Err(engga.boleh()); }\"",
+             \"Kamu buat aku jadi pusing meleleh\" -> \"kamu.buat_aku(jadi_pusing_meleleh).await;\"\n\
+             \"Yang lain engga boleh\" -> \"if yang_lain { engga_boleh(); }\"",
         ),
     };
 
@@ -339,12 +345,12 @@ async fn rewrite_chunk(
          Rewrite each input lyric line (`i` from 0 to {last}) into ONE expressive, idiomatic {lang} statement in the exact lyric language.\n\
          Rules:\n\
          1. Return STRICT JSON object: {{\"items\": [{{\"i\": 0, \"code\": \"...\"}}, ...]}} with ONE entry per input index `i` (0..{last}).\n\
-         2. EXPRESSIVE CODE: vary syntax naturally across lines using `const`/`let`, `if (...)`, `await`, `return`, arrow/closure callbacks (`=>` / `||`), object/struct literals, and method chains. Keep ALL sung words readable left-to-right. NEVER drop sung words.\n\
-         3. NO MONOTONY: avoid turning every line into plain `word.word.word;` dot-chains. Mix statement forms so the file reads like real hand-written {lang} code.\n\
-         4. NO STRING WRAPPERS: never wrap entire lines in `say(\"...\")`, `play(\"...\")`, `sing(\"...\")`, `lyric(\"...\")`, `console.log(\"...\")`, or raw backticks. Only use short string quotes sparingly for emphasis.\n\
-         5. Never duplicate sung lyric words in dummy LHS variables (`let word = ...word`).\n\
+         2. PRESERVE EVERY SUNG WORD: keep ALL sung words readable left-to-right in order. NEVER drop, shorten, or replace sung words (`I have forgotten` stays `i.haveForgotten`, NOT `forgot`).\n\
+         3. NO WORD-BY-WORD CALLS OR DOT-SPAMMING: NEVER put `()` or `.` after every single word (`i().wanna().get().it()`, `wait.and.pretend`), and NEVER split phrases into comma-separated single words (`konnichi(wa, machi, e)`). Group natural phrases into cohesive identifiers (`wanna.getItRight(thisTime)`, `youreOnMyMind`) and fold contractions cleanly (`im`, `ive`, `youre`, `its`, NEVER `iM`, `iVe`, `youRe`, `itS`).\n\
+         4. NO SYNTHETIC TYPES OR EXTRA WORDS: NEVER invent TypeScript/Rust types (`<boolean>`, `<string>`, `<void>`, `<any>`, `Promise`, `: bool`) or dummy variables (`const x = ...`) that were not sung in the line.\n\
+         5. NO STRING WRAPPERS: never wrap entire lines in `say(\"...\")`, `play(\"...\")`, `sing(\"...\")`, `lyric(\"...\")`, `console.log(\"...\")`, or raw backticks. Short string quotes are only for iconic emphasis (`\"about you\"`).\n\
          6. If `backing` is true or the line is parenthesized background vocals, format it as a `// comment`.\n\
-         7. Preserve empty lines as `\"\"`. Output ONLY raw JSON with no markdown fences.\n\
+         7. Preserve trailing `?` on question lines (`)?;` at the end of the statement, e.g. `doYou.think(i.haveForgotten())?;`). Preserve empty lines as `\"\"`. Output ONLY raw JSON with no markdown fences.\n\
          {examples}",
         last = lines.len().saturating_sub(1),
     );

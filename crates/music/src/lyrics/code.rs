@@ -466,23 +466,21 @@ pub fn format_line_varied(raw: &str, backing: bool, dialect: CodeDialect, index:
     let words: Vec<&str> = clean.split_whitespace().collect();
     let id = |slice: &[&str]| to_identifier(slice, dialect);
 
+    let suffix = if is_question { "?;" } else { ";" };
+
     if words.len() == 1 {
         let one = id(&words);
-        return match dialect {
-            CodeDialect::Rust if is_question => format!("{one}()?;"),
-            _ => format!("{one}();"),
-        };
+        return format!("{one}(){suffix}");
     }
 
     if words.len() == 2 {
         let first = id(&words[..1]);
         let second = id(&words[1..2]);
         return match dialect {
-            CodeDialect::TypeScript if index % 7 == 5 => {
+            CodeDialect::TypeScript if index % 7 == 5 && !is_question => {
                 format!("const {first} = {second};")
             }
-            CodeDialect::Rust if is_question => format!("{first}.{second}()?;"),
-            _ => format!("{first}.{second}();"),
+            _ => format!("{first}.{second}(){suffix}"),
         };
     }
 
@@ -496,9 +494,9 @@ pub fn format_line_varied(raw: &str, backing: bool, dialect: CodeDialect, index:
         let head = id(&words[..1]);
         return match dialect {
             CodeDialect::TypeScript if matches!(first_lower.as_str(), "if" | "kalau" | "jika") => {
-                format!("if ({inner});")
+                format!("if ({inner}){suffix}")
             }
-            _ => format!("{head}({inner});"),
+            _ => format!("{head}({inner}){suffix}"),
         };
     }
 
@@ -509,24 +507,21 @@ pub fn format_line_varied(raw: &str, backing: bool, dialect: CodeDialect, index:
     {
         let expr = nest_clauses(&words, dialect);
         return match dialect {
-            CodeDialect::TypeScript => format!("await {expr};"),
-            CodeDialect::Rust => format!("{expr}.await;"),
+            CodeDialect::TypeScript => format!("await {expr}{suffix}"),
+            CodeDialect::Rust => format!("{expr}.await{suffix}"),
         };
     }
 
     if is_negation && index % 4 == 1 {
         let expr = nest_clauses(&words, dialect);
         return match dialect {
-            CodeDialect::TypeScript => format!("return {expr} ?? null;"),
-            CodeDialect::Rust => format!("return Err({expr});"),
+            CodeDialect::TypeScript => format!("return {expr} ?? null{suffix}"),
+            CodeDialect::Rust => format!("return Err({expr}){suffix}"),
         };
     }
 
     let expr = nest_clauses(&words, dialect);
-    match dialect {
-        CodeDialect::Rust if is_question => format!("{expr}?;"),
-        _ => format!("{expr};"),
-    }
+    format!("{expr}{suffix}")
 }
 
 fn nest_clauses(words: &[&str], dialect: CodeDialect) -> String {

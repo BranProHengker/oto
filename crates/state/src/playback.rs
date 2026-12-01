@@ -57,7 +57,7 @@ enum Intent {
     Pause,
 }
 
-use crate::queue::{Queue, QueuePlacement};
+use crate::queue::{Queue, QueuePlacement, Shuffle};
 use serde::{Deserialize, Serialize};
 
 use crate::devices::collection_of;
@@ -1037,7 +1037,7 @@ impl Playback {
     fn collection_for(&self, id: &str, cx: &App) -> Option<connect::Collection> {
         let queue = self.queue.read(cx);
         let current = queue.current()?.id.as_deref() == Some(id);
-        if !current || queue.shuffle() || queue.place().is_none() {
+        if !current || queue.shuffle().is_on() || queue.place().is_none() {
             return None;
         }
         collection_of(queue.origin()?).filter(|collection| {
@@ -1298,7 +1298,7 @@ impl Playback {
         cx: &mut Context<Self>,
     ) {
         self.queue
-            .update(cx, |queue, cx| queue.set_shuffle(true, cx));
+            .update(cx, |queue, cx| queue.set_shuffle(Shuffle::On, cx));
         self.start_any(tracks, origin, cx);
     }
 
@@ -1310,7 +1310,7 @@ impl Playback {
             .filter(|(_, track)| track.playable && self.unreachable_reason(track, cx).is_none())
             .map(|(index, _)| index)
             .collect::<Vec<_>>();
-        match self.queue.read(cx).shuffle() {
+        match self.queue.read(cx).shuffle().is_on() {
             true => fastrand::choice(&playable).copied(),
             false => playable.first().copied(),
         }
@@ -1807,7 +1807,7 @@ impl Playback {
                 }
                 match pressed {
                     Some(shuffled) => self.arrive(origin, tracks, next, shuffled, cx),
-                    None if !self.queue.read(cx).shuffle() => {
+                    None if !self.queue.read(cx).shuffle().is_on() => {
                         if let Some(index) = self.opener(&tracks, cx) {
                             self.preload(&tracks[index]);
                         }
@@ -1845,7 +1845,7 @@ impl Playback {
     ) {
         if shuffled && !tracks.is_empty() {
             self.queue
-                .update(cx, |queue, cx| queue.set_shuffle(true, cx));
+                .update(cx, |queue, cx| queue.set_shuffle(Shuffle::On, cx));
         }
         let index = self.opener(&tracks, cx).unwrap_or_default();
         let station = next.map(|next| Station {
@@ -2242,24 +2242,36 @@ impl Playback {
     }
 
     /// Turns shuffle on or off, on the other device when one has playback.
-    pub fn set_shuffle(&mut self, on: bool, cx: &mut Context<Self>) {
-        if self.steer(|_| Command::Shuffle(on), cx) {
+    pub fn set_shuffle(&mut self, shuffle: Shuffle, cx: &mut Context<Self>) {
+        if self.steer(|_| Command::Shuffle(shuffle.is_on()), cx) {
             return;
         }
-        self.queue.update(cx, |queue, cx| queue.set_shuffle(on, cx));
+        self.queue
+            .update(cx, |queue, cx| queue.set_shuffle(shuffle, cx));
     }
 
-    /// Flips shuffle from what the player shows, which is the other device's when it has playback.
+    /// Cycles shuffle between Off -> On -> Smart -> Off (or On/Off when steering a remote device).
     pub fn toggle_shuffle(&mut self, cx: &mut Context<Self>) {
-        self.set_shuffle(!self.shown_shuffle(cx), cx);
+        let next = match self.shown_shuffle(cx) {
+            Shuffle::Off => Shuffle::On,
+            Shuffle::On => match self.steered(cx).is_some() {
+                true => Shuffle::Off,
+                false => Shuffle::Smart,
+            },
+            Shuffle::Smart => Shuffle::Off,
+        };
+        self.set_shuffle(next, cx);
     }
 
     /// Whether the device that has playback shuffles, which is this app's queue unless another
     /// device is being steered.
-    pub fn shown_shuffle(&self, cx: &App) -> bool {
+    pub fn shown_shuffle(&self, cx: &App) -> Shuffle {
         self.steered(cx).map_or_else(
             || self.queue.read(cx).shuffle(),
-            |remote| remote.state.shuffle.unwrap_or_default(),
+            |remote| match remote.state.shuffle.unwrap_or_default() {
+                true => Shuffle::On,
+                false => Shuffle::Off,
+            },
         )
     }
 

@@ -13,7 +13,9 @@ use gpui::{
     Window, canvas, div, ease_in_out, px, relative, size, svg, uniform_list,
 };
 use i18n::t;
-use music::{CodeLine, CodeOrigin, Contributor, RadioSeed, Shape, TokenRole, Track, Voice};
+use music::{
+    CodeLine, CodeOrigin, CodeToken, Contributor, RadioSeed, Shape, TokenRole, Track, Voice,
+};
 use router::{Destination, LibraryTab, Link as _};
 use state::{
     AppSettings, Lyrics, LyricsPreset, LyricsState, Network, Playback, PlaybackState, Queue,
@@ -1106,7 +1108,9 @@ impl Aside {
             .map(|h| h.source)
             .or_else(|| self.credit.as_ref().map(|c| c.source))?;
         let theme = *cx.theme();
-        let code_badge = self.settings.read(cx).code_lyrics().then(|| {
+        let code_lyrics = self.settings.read(cx).code_lyrics();
+        let offline_mode = Network::offline(cx);
+        let status_spec = if code_lyrics {
             let (label, color) = if lyrics.code_generating() {
                 (t!("lyrics-code-origin-generating"), theme.status_warning)
             } else if lyrics.code_rate_limited() {
@@ -1119,13 +1123,34 @@ impl Aside {
             } else {
                 (t!("lyrics-code-origin-offline"), theme.muted_foreground)
             };
+            Some(("icons/code.svg", label, color))
+        } else if offline_mode {
+            Some((
+                "icons/wifi-off.svg",
+                t!("lyrics-code-origin-offline"),
+                theme.muted_foreground,
+            ))
+        } else {
+            None
+        };
+        let status_badge = status_spec.map(|(icon, label, color)| {
             div()
+                .flex()
+                .items_center()
+                .gap_1()
                 .px_2()
                 .py(px(1.))
                 .rounded_full()
                 .text_size(theme.text(Text::Small))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(color)
+                .child(
+                    svg()
+                        .path(icons::path(icon))
+                        .size(theme.text(Text::Small))
+                        .flex_none()
+                        .text_color(color),
+                )
                 .child(label)
         });
 
@@ -1163,7 +1188,7 @@ impl Aside {
                 .shadow_md()
                 .opacity(idle_opacity)
                 .hover(|s| s.opacity(1.0).bg(theme.popover))
-                .children(code_badge)
+                .children(status_badge)
                 .child(switch_btn),
         )
     }
@@ -1943,6 +1968,10 @@ impl Aside {
                             .collect::<Vec<_>>(),
                         false => Vec::new(),
                     };
+                    let is_code_mode = code_line.is_some();
+                    let uses_romanized = code_sheet
+                        .as_ref()
+                        .is_some_and(|sheet| sheet.uses_romanized);
                     let lanes = fade.zip(room).map(|((tag, take, animated), room)| {
                         let arriving = tag == "lane-in";
                         let group = div().flex().flex_col().gap_1().children(
@@ -1950,15 +1979,26 @@ impl Aside {
                                 let sung_by_end = line
                                     .sung_end()
                                     .is_some_and(|end| secondary_lane_started(lane, end));
-                                secondary_lyrics_lane(
-                                    lane,
-                                    plan.as_ref(),
-                                    line_has_ended,
-                                    position,
-                                    dimming.filter(|_| sung_by_end),
-                                    line.voice,
-                                    &sung,
-                                )
+                                match is_code_mode {
+                                    true => code_secondary_lane(
+                                        lane,
+                                        active,
+                                        line_has_ended,
+                                        position,
+                                        line.voice,
+                                        &sung,
+                                        uses_romanized,
+                                    ),
+                                    false => secondary_lyrics_lane(
+                                        lane,
+                                        plan.as_ref(),
+                                        line_has_ended,
+                                        position,
+                                        dimming.filter(|_| sung_by_end),
+                                        line.voice,
+                                        &sung,
+                                    ),
+                                }
                             }),
                         );
                         match animated {
@@ -3226,33 +3266,93 @@ pub(crate) fn code_verse(
         })
 }
 
-fn code_line_progress(
-    line: &music::LyricsLine,
-    next_start: Option<std::time::Duration>,
+fn timed_progress(
+    start: std::time::Duration,
+    fallback_end: std::time::Duration,
+    words: Option<&[music::LyricsWord]>,
     position: std::time::Duration,
 ) -> f32 {
-    if let Some(words) = line.words.as_deref()
+    if let Some(words) = words
         && !words.is_empty()
     {
         let mut weighted_done = 0.0f32;
         let mut total_weight = 0.0f32;
         for word in 0..words.len() {
-            let (start, end) = karaoke_window(line.start, words, word);
+            let (w_start, w_end) = karaoke_window(start, words, word);
             let tail = word + 1 >= words.len();
             let weight = words[word].text.trim().chars().count().max(1) as f32;
             total_weight += weight;
-            weighted_done += weight * swept(start, end, position, tail);
+            weighted_done += weight * swept(w_start, w_end, position, tail);
         }
         if total_weight > 0.0 {
             return (weighted_done / total_weight).clamp(0.0, 1.0);
         }
     }
-    let end = line
+    progress_between(start, fallback_end, position)
+}
+
+fn code_line_progress(
+    line: &music::LyricsLine,
+    next_start: Option<std::time::Duration>,
+    position: std::time::Duration,
+) -> f32 {
+    let fallback_end = line
         .sung_end()
         .or(next_start)
         .filter(|end| *end > line.start)
         .unwrap_or(line.start + std::time::Duration::from_secs(3));
-    progress_between(line.start, end, position)
+    timed_progress(line.start, fallback_end, line.words.as_deref(), position)
+}
+
+fn code_secondary_lane(
+    lane: &music::LyricsLane,
+    line_active: bool,
+    line_ended: bool,
+    position: std::time::Duration,
+    voice: Voice,
+    sung: &Sung,
+    uses_romanized: bool,
+) -> gpui::AnyElement {
+    let source = uses_romanized
+        .then(|| selected_romanization(&lane.romanized, sung.scripts))
+        .flatten()
+        .unwrap_or_else(|| lane.text.clone());
+    let inner = source
+        .trim()
+        .trim_start_matches('(')
+        .trim_end_matches(')')
+        .trim();
+    let comment = format!("// {inner}");
+    let code = CodeLine {
+        text: comment.clone(),
+        tokens: vec![CodeToken {
+            role: TokenRole::Comment,
+            text: comment,
+        }],
+    };
+    let ended = line_ended || lane.sung_end().is_some_and(|end| position >= end);
+    let started = secondary_lane_started(lane, position);
+    let singing = line_active && started && !ended;
+    let lane_active = line_active && started;
+    let fallback_end = lane
+        .sung_end()
+        .filter(|end| *end > lane.start)
+        .unwrap_or(lane.start + std::time::Duration::from_secs(2));
+    let progress = if lane_active {
+        timed_progress(lane.start, fallback_end, lane.words.as_deref(), position)
+    } else if ended {
+        1.0
+    } else {
+        0.0
+    };
+    let still = Sung { lift: 1., ..*sung };
+    let row = code_token_row(&code, lane_active, ended, singing, progress, voice, &still);
+    div()
+        .w_full()
+        .font_family(CODE_FONT)
+        .text_size(sung.lane)
+        .child(row)
+        .into_any_element()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3520,29 +3620,31 @@ fn code_token_row(
                 .nth(split)
                 .map_or(text.len(), |(idx, _)| idx);
             let (head, tail) = text.split_at(byte_split);
+            let mut word_group = div().flex().flex_row().flex_none().items_center();
             if !head.is_empty() {
                 let caret = (singing && !cursor_drawn).then(|| {
                     cursor_drawn = true;
                     code_caret(theme, false)
                 });
-                children.push(code_lit_span(head, role_color, glow, is_comment, caret));
+                word_group =
+                    word_group.child(code_lit_span(head, role_color, glow, is_comment, caret));
             }
             if !tail.is_empty() {
                 let caret = (singing && !cursor_drawn).then(|| {
                     cursor_drawn = true;
                     code_caret(theme, true)
                 });
-                children.push(
+                word_group = word_group.child(
                     div()
                         .relative()
                         .flex_none()
                         .text_color(role_color.opacity(dim_opacity))
                         .when(is_comment, |this| this.italic())
                         .child(SharedString::from(tail.to_owned()))
-                        .when_some(caret, |this, caret| this.child(caret))
-                        .into_any_element(),
+                        .when_some(caret, |this, caret| this.child(caret)),
                 );
             }
+            children.push(word_group.into_any_element());
         }
         seen_chars += len;
     }

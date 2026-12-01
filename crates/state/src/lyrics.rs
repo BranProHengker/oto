@@ -939,9 +939,10 @@ impl Lyrics {
         self.code_job = Some(job.clone());
 
         let cache = self.store.cache().clone();
-        let cache_dialect = format!("{}:v4", dialect.id());
+        let cache_dialect = format!("{}:v8", dialect.id());
         let io = self.io.clone();
         let config = self.ai_config.clone();
+        let network_offline = crate::Network::offline(cx);
         let cooldown = self.code_cooldown_until;
         let track_title = hit.title.clone();
         let track_artist = hit.artist.clone();
@@ -990,11 +991,16 @@ impl Lyrics {
                 return;
             }
 
-            if !config.is_configured() || cooldown.is_some_and(|until| Instant::now() < until) {
-                let _ = this.update(cx, |this, _| {
+            let offline_blocked = network_offline && config.preset != music::AiPreset::Ollama;
+            if !config.is_configured()
+                || offline_blocked
+                || cooldown.is_some_and(|until| Instant::now() < until)
+            {
+                let _ = this.update(cx, |this, cx| {
                     if this.code_job.as_ref() == Some(&job) {
                         this.code_job = None;
                         this.code_task = None;
+                        cx.notify();
                     }
                 });
                 return;
@@ -1314,7 +1320,9 @@ fn extract_source_lines(
                         }
                         None => line.text.clone(),
                     };
-                    (text, line.voice.counter())
+                    let trimmed = text.trim();
+                    let paren_backing = trimmed.starts_with('(') && trimmed.ends_with(')');
+                    (text, paren_backing)
                 })
                 .unzip();
             (texts, backing, uses_romanized)

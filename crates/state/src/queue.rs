@@ -17,6 +17,54 @@ const PAST_LIMIT: usize = 500;
 const KEPT_PAST: usize = 20;
 const KEPT_UPCOMING: usize = 200;
 
+/// How the queue orders upcoming songs when shuffling.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Shuffle {
+    #[default]
+    Off,
+    On,
+    Smart,
+}
+
+impl Shuffle {
+    pub fn is_on(self) -> bool {
+        self != Self::Off
+    }
+}
+
+impl<'de> Deserialize<'de> for Shuffle {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = Shuffle;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("a boolean or shuffle mode (off, on, smart)")
+            }
+
+            fn visit_bool<E: serde::de::Error>(self, value: bool) -> Result<Shuffle, E> {
+                Ok(match value {
+                    true => Shuffle::On,
+                    false => Shuffle::Off,
+                })
+            }
+
+            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Shuffle, E> {
+                match value {
+                    "off" => Ok(Shuffle::Off),
+                    "on" => Ok(Shuffle::On),
+                    "smart" => Ok(Shuffle::Smart),
+                    other => Err(E::unknown_variant(other, &["off", "on", "smart"])),
+                }
+            }
+        }
+
+        deserializer.deserialize_any(Visitor)
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Resume {
@@ -301,6 +349,97 @@ fn scramble(upcoming: &mut VecDeque<Entry>, source: &[Entry], current: Option<&E
     *upcoming = entries.into();
 }
 
+/// Orders upcoming tracks by weighted similarity to `current` (genre tags, shared artists, album,
+/// local folder proximity, and duration) using Efraimidis-Spirakis sampling.
+fn smart_scramble(upcoming: &mut VecDeque<Entry>, source: &[Entry], current: Option<&Entry>) {
+    let mut entries = unknown(upcoming, source);
+    entries.extend(
+        source
+            .iter()
+            .filter(|entry| current.is_none_or(|playing| entry.uid != playing.uid))
+            .cloned(),
+    );
+
+    if entries.is_empty() {
+        *upcoming = entries.into();
+        return;
+    }
+
+    let Some(current_entry) = current else {
+        fastrand::shuffle(&mut entries);
+        *upcoming = entries.into();
+        return;
+    };
+
+    let cur_track = &current_entry.track;
+    let cur_tags: Vec<String> = cur_track.tags.iter().map(|s| s.to_lowercase()).collect();
+    let cur_artists: Vec<String> = cur_track
+        .artists
+        .split(',')
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let cur_album = cur_track.album.trim().to_lowercase();
+    let cur_folder = cur_track
+        .id
+        .as_deref()
+        .and_then(|id| std::path::Path::new(id).parent());
+
+    let mut scored: Vec<(f64, Entry)> = entries
+        .into_iter()
+        .map(|entry| {
+            let track = &entry.track;
+            let mut score = 1.0f64;
+
+            for tag in &track.tags {
+                let tag_lower = tag.to_lowercase();
+                if cur_tags.contains(&tag_lower) {
+                    score += 15.0;
+                }
+            }
+
+            let cand_artists: Vec<String> = track
+                .artists
+                .split(',')
+                .map(|s| s.trim().to_lowercase())
+                .filter(|s| !s.is_empty())
+                .collect();
+            if cur_artists.iter().any(|a| cand_artists.contains(a)) {
+                score += 12.0;
+            }
+
+            if !cur_album.is_empty() && track.album.trim().to_lowercase() == cur_album {
+                score += 8.0;
+            }
+
+            if let (Some(cur_f), Some(cand_id)) = (cur_folder, track.id.as_deref()) {
+                let cand_path = std::path::Path::new(cand_id);
+                if let Some(cand_f) = cand_path.parent() {
+                    if cand_f == cur_f {
+                        score += 10.0;
+                    } else if let (Some(p1), Some(p2)) = (cur_f.parent(), cand_f.parent())
+                        && p1 == p2
+                    {
+                        score += 5.0;
+                    }
+                }
+            }
+
+            let dur_diff = (track.duration.as_secs_f64() - cur_track.duration.as_secs_f64()).abs();
+            if dur_diff < 35.0 {
+                score += 3.0;
+            }
+
+            let r = fastrand::f64().clamp(1e-6, 1.0 - 1e-6);
+            let key = r.powf(1.0 / score);
+            (key, entry)
+        })
+        .collect();
+
+    scored.sort_by(|(k1, _), (k2, _)| k2.partial_cmp(k1).unwrap_or(std::cmp::Ordering::Equal));
+    *upcoming = scored.into_iter().map(|(_, entry)| entry).collect();
+}
+
 fn restore(upcoming: &mut VecDeque<Entry>, source: &[Entry], current: Option<&Entry>) {
     let extra = unknown(upcoming, source);
     let at = current.and_then(|playing| source.iter().position(|entry| entry.uid == playing.uid));
@@ -418,7 +557,7 @@ pub struct Queue {
     source: Vec<Entry>,
     /// Derived runs are rebuilt on edits, so playback-clock redraws never scan the playlist.
     pub(crate) sections: QueueSections,
-    shuffle: bool,
+    shuffle: Shuffle,
     revision: u64,
     /// The toast counting tracks removed one by one while it may still be up.
     removed: Option<Reported<Vec<Taken>>>,
@@ -460,17 +599,17 @@ impl Queue {
         }
     }
 
-    pub fn shuffle(&self) -> bool {
+    pub fn shuffle(&self) -> Shuffle {
         self.shuffle
     }
 
-    pub fn set_shuffle(&mut self, on: bool, cx: &mut Context<Self>) {
-        if self.shuffle == on {
+    pub fn set_shuffle(&mut self, shuffle: Shuffle, cx: &mut Context<Self>) {
+        if self.shuffle == shuffle {
             return;
         }
-        self.shuffle = on;
+        self.shuffle = shuffle;
         self.settings
-            .update(cx, |settings, cx| settings.set_shuffle(on, cx));
+            .update(cx, |settings, cx| settings.set_shuffle(shuffle, cx));
         if self.current.is_some() || self.past.is_empty() {
             self.reorder();
         }
@@ -483,12 +622,13 @@ impl Queue {
     /// by hand again, ahead of the collection.
     fn reorder(&mut self) {
         let shuffle = self.shuffle;
+        let on = shuffle.is_on();
         let known: HashSet<&str> = self.source.iter().map(|entry| entry.uid.as_str()).collect();
         let mut suggested = VecDeque::new();
         let mut manual = VecDeque::new();
         self.upcoming.retain(|entry| match entry.kind {
-            QueueKind::Context if shuffle || known.contains(entry.uid.as_str()) => true,
-            QueueKind::Queued if shuffle => true,
+            QueueKind::Context if on || known.contains(entry.uid.as_str()) => true,
+            QueueKind::Queued if on => true,
             QueueKind::Context | QueueKind::Queued => {
                 manual.push_back(Entry {
                     kind: QueueKind::Queued,
@@ -502,13 +642,19 @@ impl Queue {
             }
         });
         match shuffle {
-            true => {
+            Shuffle::On => {
                 scramble(&mut self.upcoming, &self.source, self.current.as_ref());
                 for entry in &mut self.upcoming {
                     entry.kind = QueueKind::Context;
                 }
             }
-            false => restore(&mut self.upcoming, &self.source, self.current.as_ref()),
+            Shuffle::Smart => {
+                smart_scramble(&mut self.upcoming, &self.source, self.current.as_ref());
+                for entry in &mut self.upcoming {
+                    entry.kind = QueueKind::Context;
+                }
+            }
+            Shuffle::Off => restore(&mut self.upcoming, &self.source, self.current.as_ref()),
         }
         manual.append(&mut self.upcoming);
         self.upcoming = manual;
@@ -864,7 +1010,7 @@ impl Queue {
         let mut past = source;
         self.upcoming = past.split_off(split).into();
         self.suggested += 1;
-        if self.shuffle {
+        if self.shuffle.is_on() {
             self.reorder();
             past.clear();
         }
@@ -899,7 +1045,7 @@ impl Queue {
         self.upcoming = past.split_off(index + 1).into();
         self.suggested += 1;
         self.current = past.pop();
-        if self.shuffle {
+        if self.shuffle.is_on() {
             self.reorder();
             past.clear();
         }

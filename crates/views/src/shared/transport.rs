@@ -209,17 +209,25 @@ pub(crate) fn toggle(playback: &Entity<Playback>, big: bool, frosted: bool, cx: 
 
 fn shuffle(playback: &Entity<Playback>, frosted: bool, cx: &App) -> Button {
     let theme = *cx.theme();
-    let on = playback.read(cx).shown_shuffle(cx);
+    let shuffle = playback.read(cx).shown_shuffle(cx);
+    let on = shuffle.is_on();
     let playback = playback.clone();
 
     Button::new("shuffle")
         .ghost()
         .when(frosted, Button::frosted)
         .small()
-        .icon("icons/shuffle.svg")
+        .icon(match shuffle {
+            state::Shuffle::Smart => "icons/shuffle-smart.svg",
+            _ => "icons/shuffle.svg",
+        })
         .indicator(on)
         .aria_toggled(Toggled::from(on))
-        .tooltip_above("player-shuffle")
+        .tooltip_above(match shuffle {
+            state::Shuffle::Off => "player-shuffle",
+            state::Shuffle::On => "player-shuffle-all",
+            state::Shuffle::Smart => "player-shuffle-smart",
+        })
         .tint(match on {
             true => theme.primary,
             false => theme.muted_foreground,

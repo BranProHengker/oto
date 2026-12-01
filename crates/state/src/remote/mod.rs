@@ -168,7 +168,13 @@ impl Remote {
                 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
                 Command::Repeat(repeat) => playback.set_repeat(repeat, cx),
                 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-                Command::Shuffle(on) => playback.set_shuffle(on, cx),
+                Command::Shuffle(on) => playback.set_shuffle(
+                    match on {
+                        true => crate::Shuffle::On,
+                        false => crate::Shuffle::Off,
+                    },
+                    cx,
+                ),
             });
     }
 
@@ -188,7 +194,7 @@ impl Remote {
         let track = playback.shown_track(cx);
         let volume = playback.shown_volume(cx);
         let repeat = playback.shown_repeat(cx);
-        let shuffle = playback.shown_shuffle(cx);
+        let shuffle = playback.shown_shuffle(cx).is_on();
 
         if self.volume != Some(volume) {
             self.volume = Some(volume);

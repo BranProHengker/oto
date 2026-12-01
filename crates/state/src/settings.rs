@@ -41,7 +41,7 @@ use ui::{
 use self::equalizer::Profile;
 use crate::equalizer::DeviceRule;
 use crate::pins::PinSort;
-use crate::queue::{Resume, gap_target};
+use crate::queue::{Resume, Shuffle, gap_target};
 use crate::updates::{Channel, updates_itself};
 use crate::{Hit, Outcome, Repeat, Sonora, Toasts};
 
@@ -976,7 +976,7 @@ struct StateValues {
     sidebar_right_tab: SideTab,
     sidebar_right_secondary: Option<SideTab>,
     fullscreen_tab: Option<SideTab>,
-    shuffle: bool,
+    shuffle: Shuffle,
     repeat: Repeat,
     radio: bool,
     provider: String,
@@ -1010,7 +1010,7 @@ impl Default for StateValues {
             sidebar_right_tab: SideTab::Queue,
             sidebar_right_secondary: None,
             fullscreen_tab: Some(SideTab::Lyrics),
-            shuffle: false,
+            shuffle: Shuffle::Off,
             repeat: Repeat::Off,
             radio: true,
             provider: "spotify".to_owned(),
@@ -1624,7 +1624,7 @@ impl AppSettings {
             .filter(|tab| *tab != SideTab::Lyrics || self.lyrics_enabled())
     }
 
-    pub fn shuffle(&self) -> bool {
+    pub fn shuffle(&self) -> Shuffle {
         self.state.shuffle
     }
 
@@ -2505,7 +2505,7 @@ impl AppSettings {
         self.schedule_state_save(cx);
     }
 
-    pub fn set_shuffle(&mut self, shuffle: bool, cx: &mut Context<Self>) {
+    pub fn set_shuffle(&mut self, shuffle: Shuffle, cx: &mut Context<Self>) {
         self.state.shuffle = shuffle;
         self.schedule_state_save(cx);
     }

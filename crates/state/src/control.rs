@@ -719,11 +719,11 @@ fn play(playback: &mut Playback, command: PlaybackCommand, cx: &mut Context<Play
             Switch::Toggle => playback.toggle_muted(cx),
         },
         PlaybackCommand::Shuffle(None) => {
-            return Reply::Value(Value::Shuffle(playback.shown_shuffle(cx)));
+            return Reply::Value(Value::Shuffle(playback.shown_shuffle(cx).is_on()));
         }
         PlaybackCommand::Shuffle(Some(switch)) => match switch {
-            Switch::On => playback.set_shuffle(true, cx),
-            Switch::Off => playback.set_shuffle(false, cx),
+            Switch::On => playback.set_shuffle(crate::Shuffle::On, cx),
+            Switch::Off => playback.set_shuffle(crate::Shuffle::Off, cx),
             Switch::Toggle => playback.toggle_shuffle(cx),
         },
         PlaybackCommand::Repeat(None) => {
@@ -854,7 +854,7 @@ fn current(playback: &Playback, cx: &App) -> Option<Current> {
         track: wire_track(&track),
         position: position.as_secs(),
         volume: percent(playback.shown_volume(cx)),
-        shuffle: playback.shown_shuffle(cx),
+        shuffle: playback.shown_shuffle(cx).is_on(),
         repeat: wire_repeat(playback.shown_repeat(cx)),
         provider,
         liked: id.is_some_and(|id| sonora.library.read(cx).saved(id)),
