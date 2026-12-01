@@ -1535,6 +1535,10 @@ lyrics-provider-plain-text = Plain text
 lyrics-provider-plain-text-in-use = Plain text (in use)
 lyrics-provider-not-found = Not found
 lyrics-save-beside-song = Save lyrics file
+lyrics-code-origin-ai = AI
+lyrics-code-origin-generating = AI…
+lyrics-code-origin-offline = Offline
+lyrics-code-origin-cooldown = Cooldown
 toast-lyrics-saved = Saved { $name }
 toast-lyrics-save-failed = Could not save lyrics file
 

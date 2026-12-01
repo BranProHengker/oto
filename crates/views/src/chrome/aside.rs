@@ -13,7 +13,7 @@ use gpui::{
     Window, canvas, div, ease_in_out, px, relative, size, svg, uniform_list,
 };
 use i18n::t;
-use music::{CodeLine, Contributor, RadioSeed, Shape, TokenRole, Track, Voice};
+use music::{CodeLine, CodeOrigin, Contributor, RadioSeed, Shape, TokenRole, Track, Voice};
 use router::{Destination, LibraryTab, Link as _};
 use state::{
     AppSettings, Lyrics, LyricsPreset, LyricsState, Network, Playback, PlaybackState, Queue,
@@ -1106,6 +1106,28 @@ impl Aside {
             .map(|h| h.source)
             .or_else(|| self.credit.as_ref().map(|c| c.source))?;
         let theme = *cx.theme();
+        let code_badge = self.settings.read(cx).code_lyrics().then(|| {
+            let (label, color) = if lyrics.code_generating() {
+                (t!("lyrics-code-origin-generating"), theme.status_warning)
+            } else if lyrics.code_rate_limited() {
+                (t!("lyrics-code-origin-cooldown"), theme.status_warning)
+            } else if lyrics
+                .code_sheet()
+                .is_some_and(|sheet| sheet.origin == CodeOrigin::Ai)
+            {
+                (t!("lyrics-code-origin-ai"), theme.primary)
+            } else {
+                (t!("lyrics-code-origin-offline"), theme.muted_foreground)
+            };
+            div()
+                .px_2()
+                .py(px(1.))
+                .rounded_full()
+                .text_size(theme.text(Text::Small))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(color)
+                .child(label)
+        });
 
         let switch_btn = Button::new("lyrics-floating-switch")
             .ghost()
@@ -1141,6 +1163,7 @@ impl Aside {
                 .shadow_md()
                 .opacity(idle_opacity)
                 .hover(|s| s.opacity(1.0).bg(theme.popover))
+                .children(code_badge)
                 .child(switch_btn),
         )
     }

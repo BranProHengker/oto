@@ -244,20 +244,45 @@ pub async fn rewrite(
         return rewrite_chunk(config, title, artist, lines, backing, dialect).await;
     }
 
+    let chunks: Vec<(&[&str], &[bool])> = (0..lines.len())
+        .step_by(BATCH_LINES)
+        .map(|start| {
+            let end = (start + BATCH_LINES).min(lines.len());
+            (&lines[start..end], backing.get(start..end).unwrap_or(&[]))
+        })
+        .collect();
+
+    let results = futures::future::join_all(chunks.iter().map(|(chunk_lines, chunk_backing)| {
+        rewrite_chunk(config, title, artist, chunk_lines, chunk_backing, dialect)
+    }))
+    .await;
+
     let mut out = Vec::with_capacity(lines.len());
-    for start in (0..lines.len()).step_by(BATCH_LINES) {
-        let end = (start + BATCH_LINES).min(lines.len());
-        let chunk_backing = backing.get(start..end).unwrap_or(&[]);
-        let part = rewrite_chunk(
-            config,
-            title,
-            artist,
-            &lines[start..end],
-            chunk_backing,
-            dialect,
-        )
-        .await?;
-        out.extend(part);
+    let mut any_ok = false;
+    let mut first_err: Option<anyhow::Error> = None;
+
+    for (result, (chunk_lines, chunk_backing)) in results.into_iter().zip(chunks) {
+        match result {
+            Ok(part) => {
+                any_ok = true;
+                out.extend(part);
+            }
+            Err(error) => {
+                if RateLimited::in_error(&error) {
+                    return Err(error);
+                }
+                log::warn!("code-ai: chunk fallback to heuristic: {error:#}");
+                if first_err.is_none() {
+                    first_err = Some(error);
+                }
+                let fallback = super::code::rewrite_heuristic(chunk_lines, chunk_backing, dialect);
+                out.extend(fallback.lines.into_iter().map(|line| line.text));
+            }
+        }
+    }
+
+    if !any_ok && let Some(error) = first_err {
+        return Err(error);
     }
     Ok(out)
 }
@@ -286,36 +311,36 @@ async fn rewrite_chunk(
         CodeDialect::TypeScript => (
             "TypeScript (.ts)",
             "Example input -> output:\n\
-             \"It's somewhere I go\" -> \"its.somewhere(i.go);\"\n\
-             \"When I need to remember your face\" -> \"when(i.needToRemember(your.face));\"\n\
-             \"We get married in our head\" -> \"we.getMarried(in.ourHead);\"\n\
-             \"Something to do while we try to recall how we met\" -> \"something.toDo(while => we.tryToRecall(how.weMet));\"\n\
-             \"Do you think I have forgotten about you?\" -> \"doYou.think(i.haveForgotten(\\\"about you\\\"));\"\n\
+             \"It's somewhere I go\" -> \"const place = somewhere(i.go());\"\n\
+             \"When I need to remember your face\" -> \"if (i.needToRemember) await your.face();\"\n\
+             \"We get married in our head\" -> \"we.getMarried({ in: our.head });\"\n\
+             \"Something to do while we try to recall how we met\" -> \"return something.toDo(() => we.tryToRecall(how.weMet));\"\n\
+             \"Do you think I have forgotten about you?\" -> \"doYou.think<boolean>(i.haveForgotten(you));\"\n\
              \"(So don't let go)\" -> \"// so don't let go\"\n\
-             \"Kamu buat aku jadi pusing meleleh\" -> \"kamu.buatAku(jadi.pusingMeleleh);\"\n\
-             \"Yang lain engga boleh\" -> \"if (yangLain) engga.boleh();\"",
+             \"Kamu buat aku jadi pusing meleleh\" -> \"const aku = await kamu.buat(jadi.pusingMeleleh);\"\n\
+             \"Yang lain engga boleh\" -> \"if (yangLain) throw engga.boleh();\"",
         ),
         CodeDialect::Rust => (
             "Rust (.rs)",
             "Example input -> output:\n\
-             \"It's somewhere I go\" -> \"its.somewhere(i.go);\"\n\
-             \"When I need to remember your face\" -> \"when(i.need_to_remember(your.face));\"\n\
-             \"We get married in our head\" -> \"we.get_married(in_our.head);\"\n\
-             \"Something to do while we try to recall how we met\" -> \"something.to_do(|| we.try_to_recall(how.we_met));\"\n\
-             \"Do you think I have forgotten about you?\" -> \"do_you.think(i.have_forgotten(\\\"about you\\\"))?;\"\n\
+             \"It's somewhere I go\" -> \"let place = somewhere(i.go());\"\n\
+             \"When I need to remember your face\" -> \"if i.need_to_remember() { your.face().await; }\"\n\
+             \"We get married in our head\" -> \"we.get_married(In::OurHead);\"\n\
+             \"Something to do while we try to recall how we met\" -> \"return something.to_do(|| we.try_to_recall(how.we_met));\"\n\
+             \"Do you think I have forgotten about you?\" -> \"do_you.think(i.have_forgotten(you))?;\"\n\
              \"(So don't let go)\" -> \"// so don't let go\"\n\
-             \"Kamu buat aku jadi pusing meleleh\" -> \"kamu.buat_aku(jadi.pusing_meleleh);\"\n\
-             \"Yang lain engga boleh\" -> \"if yang_lain { engga.boleh(); }\"",
+             \"Kamu buat aku jadi pusing meleleh\" -> \"let aku = kamu.buat(jadi.pusing_meleleh).await;\"\n\
+             \"Yang lain engga boleh\" -> \"if yang_lain { return Err(engga.boleh()); }\"",
         ),
     };
 
     let system = format!(
         "You are a poetic {lang} code formatter for a music player.\n\
-         Rewrite each input lyric line (`i` from 0 to {last}) into ONE clean, natural {lang} statement in the exact lyric language.\n\
+         Rewrite each input lyric line (`i` from 0 to {last}) into ONE expressive, idiomatic {lang} statement in the exact lyric language.\n\
          Rules:\n\
          1. Return STRICT JSON object: {{\"items\": [{{\"i\": 0, \"code\": \"...\"}}, ...]}} with ONE entry per input index `i` (0..{last}).\n\
-         2. PRIMARY STYLE: turn lyric words directly into natural dot-chains and nested calls (`we.getMarried(in.ourHead);`, `when(i.needToRemember(your.face));`) keeping ALL sung words readable left-to-right. NEVER drop sung words.\n\
-         3. SPARSE KEYWORDS: do NOT repeat `await`, `return`, `if`, or `const` on every line. Most lines should start directly with clean object/method chains. Only use keywords (`if`, `await`, `return`, `const`, `match`) occasionally (~15-20% of lines) when a line genuinely fits them.\n\
+         2. EXPRESSIVE CODE: vary syntax naturally across lines using `const`/`let`, `if (...)`, `await`, `return`, arrow/closure callbacks (`=>` / `||`), object/struct literals, and method chains. Keep ALL sung words readable left-to-right. NEVER drop sung words.\n\
+         3. NO MONOTONY: avoid turning every line into plain `word.word.word;` dot-chains. Mix statement forms so the file reads like real hand-written {lang} code.\n\
          4. NO STRING WRAPPERS: never wrap entire lines in `say(\"...\")`, `play(\"...\")`, `sing(\"...\")`, `lyric(\"...\")`, `console.log(\"...\")`, or raw backticks. Only use short string quotes sparingly for emphasis.\n\
          5. Never duplicate sung lyric words in dummy LHS variables (`let word = ...word`).\n\
          6. If `backing` is true or the line is parenthesized background vocals, format it as a `// comment`.\n\
@@ -367,7 +392,7 @@ async fn complete(config: &AiConfig, system: &str, user: &str) -> Result<String>
                 },
             ],
             temperature: 0.4,
-            max_tokens: 4096,
+            max_tokens: 6144,
             response_format: json_mode.then_some(ResponseFormat {
                 kind: "json_object",
             }),

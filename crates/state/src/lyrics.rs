@@ -225,6 +225,10 @@ impl Lyrics {
             .is_some_and(|until| Instant::now() < until)
     }
 
+    pub fn code_generating(&self) -> bool {
+        self.code_job.is_some()
+    }
+
     pub fn ai_config(&self) -> &AiConfig {
         &self.ai_config
     }
@@ -935,7 +939,7 @@ impl Lyrics {
         self.code_job = Some(job.clone());
 
         let cache = self.store.cache().clone();
-        let cache_dialect = format!("{}:v3", dialect.id());
+        let cache_dialect = format!("{}:v4", dialect.id());
         let io = self.io.clone();
         let config = self.ai_config.clone();
         let cooldown = self.code_cooldown_until;
