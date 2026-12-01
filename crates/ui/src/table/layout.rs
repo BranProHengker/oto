@@ -90,7 +90,6 @@ pub struct ColumnSpec<F: 'static> {
     /// Whether the column keeps its width when the table widens or narrows, as the length does.
 
     /// A drag on its own edge still resizes it.
-
     pub rigid: bool,
 }
 

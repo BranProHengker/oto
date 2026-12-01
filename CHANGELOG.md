@@ -7,6 +7,26 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.3.6] - 2026-12-01
+
+### Added
+
+- Show a Code Mode status indicator (`AI`, `AI…`, `Cooldown`, or `Offline`) beside the lyrics source pill.
+- Import a whole folder of music (including subfolders) into a new local playlist from the import playlist dialog (`#1889`).
+- Edit multiple album artists at once in the local tag editor (`#1905`).
+- Read `v1:`/`v2:` singer tags and `[bg: …]` background vocal lines in Apple Music LRC exports (`#1898`).
+
+### Changed
+
+- Run Code Mode AI lyric chunks concurrently, enrich the prompt so AI-generated TypeScript/Rust uses varied idioms instead of repetitive dot-chains, and bump the cache key to `:v4`.
+- Show table column sort arrows only when sorted or hovered without shifting header labels (`#1901`, `#1904`).
+
+### Fixed
+
+- Improve playlist and list keyboard navigation (`Page Up`/`Page Down`, `Home`/`End`, `Ctrl+A`, arrow navigation, and selection while filtering) (`#1912`).
+- Resize only the two adjacent columns when dragging a table column edge (`#1899`).
+- Return to `zbus 5` so Flatpak reaches the session bus through older D-Bus proxies (`#1900`).
+
 ## [2.3.5] - 2026-11-30
 
 ### Added
