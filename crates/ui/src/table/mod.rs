@@ -1236,7 +1236,7 @@ impl<S: TableSource> TableState<S> {
     /// landmark the reader carries over, and never fewer than one.
     fn page_rows(&self, ahead: Pixels, window: &Window, cx: &App) -> usize {
         let metrics = cx.theme().metrics;
-        let row = snapped(self.delegate.row_height(metrics), window);
+        let row = snapped(metrics.row, window);
         let seen = self.seen(snapped(metrics.header, window), ahead);
         let band = seen.end - seen.start;
 
@@ -1262,7 +1262,7 @@ impl<S: TableSource> TableState<S> {
     /// clear of the covered band, headings among them, and none while no row is in view at all.
     fn in_view(&self, ahead: Pixels, window: &Window, cx: &App) -> Option<RangeInclusive<usize>> {
         let metrics = cx.theme().metrics;
-        let row = snapped(self.delegate.row_height(metrics), window);
+        let row = snapped(metrics.row, window);
         let head = snapped(metrics.header, window);
         let seen = self.seen(head, ahead);
         if seen.end <= seen.start {
