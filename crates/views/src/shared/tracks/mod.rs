@@ -4,7 +4,6 @@ mod sort;
 
 use i18n::t;
 use std::cell::RefCell;
-use std::cmp::Ordering;
 use std::rc::Rc;
 use ui::{ActiveTheme as _, Filter, FilterChange, FlagAxis, RangeAxis, Unit};
 
@@ -23,7 +22,7 @@ use state::{
     Sonora,
 };
 use ui::{
-    ArrowRing, Button, Cell, ColumnSpec, Menu, Pending, Pin, ROW_GROUP, RowMoves, Scrollbar,
+    ArrowRing, Button, Cell, ColumnSpec, Menu, Pending, Pin, ROW_GROUP, RowMoves, Scrollbar, Sort,
     TableSource, TableState,
 };
 
@@ -32,8 +31,8 @@ use crate::shared::cells;
 use crate::shared::pins::{Pinned as _, origin_tag};
 
 pub(crate) use columns::{
-    HISTORY_COLUMNS, LIBRARY_COLUMNS, SONGS_COLUMNS, TrackField, album_columns, artist_columns,
-    playlist_columns,
+    HISTORY_COLUMNS, LIBRARY_COLUMNS, SONGS_COLUMNS, STATION_COLUMNS, TrackField, album_columns,
+    artist_columns, playlist_columns,
 };
 pub(crate) use sieve::TrackSieve;
 pub(crate) use sort::initial;
@@ -190,6 +189,8 @@ pub(crate) struct TrackSource {
     album: Option<Entity<Detail>>,
     playlist: Option<Entity<Detail>>,
     history: Option<Entity<History>>,
+    /// Whether the rows are the listener's radio stations, which they put in order by dragging.
+    stations: bool,
     menu: ItemMenu,
     table: Option<WeakEntity<TableState<TrackSource>>>,
     sieve: TrackSieve,
@@ -237,6 +238,7 @@ impl TrackSource {
             album: None,
             playlist: None,
             history: None,
+            stations: false,
             menu: ItemMenu::new(playlist_scrollbar, cx),
             table: None,
             sieve: TrackSieve::default(),
@@ -297,6 +299,12 @@ impl TrackSource {
 
     pub(crate) fn table(mut self, table: WeakEntity<TableState<TrackSource>>) -> Self {
         self.table = Some(table);
+        self
+    }
+
+    /// Marks the rows as the listener's radio stations, which can be dragged into a new order.
+    pub(crate) fn stations(mut self) -> Self {
+        self.stations = true;
         self
     }
 
@@ -880,6 +888,9 @@ impl TableSource for TrackSource {
     /// A playlist's rows move when its provider keeps the order, and are refused with a
     /// message when the playlist is the listener's but the provider keeps none.
     fn row_moves(&self, cx: &App) -> RowMoves {
+        if self.stations {
+            return RowMoves::On;
+        }
         let Some(detail) = &self.playlist else {
             return RowMoves::Off;
         };
@@ -894,23 +905,21 @@ impl TableSource for TrackSource {
         self.menu.reset(cx);
     }
 
-    fn compare(&self, field: TrackField, a: usize, b: usize, cx: &App) -> Ordering {
+    /// Reads the track list and its order of arrival once, and each row's key once, rather
+    /// than through the library on every comparison.
+    fn sort(&self, field: TrackField, direction: Sort, rows: &mut [usize], cx: &App) {
         let tracks = self.provider.tracks(cx);
         match (field, self.provider.arrival(cx)) {
-            (TrackField::AddedAt, Some(arrival)) => sort::by_arrival(arrival, a, b),
-            (TrackField::AddedAt, None) => {
-                let at = |row| {
-                    tracks
-                        .get(row)
-                        .and_then(|track| self.provider.added_at(track, cx))
-                };
-                at(a).cmp(&at(b))
-            }
-            (TrackField::LikedAt, _) => {
-                let at = |row| tracks.get(row).and_then(|track| self.liked_at(track, cx));
-                at(a).cmp(&at(b))
-            }
-            _ => sort::compare(tracks, field, a, b),
+            (TrackField::AddedAt, Some(arrival)) => sort::by_arrival(arrival, direction, rows),
+            (TrackField::AddedAt, None) => sort::ranked(rows, direction, |row| {
+                tracks
+                    .get(row)
+                    .and_then(|track| self.provider.added_at(track, cx))
+            }),
+            (TrackField::LikedAt, _) => sort::ranked(rows, direction, |row| {
+                tracks.get(row).and_then(|track| self.liked_at(track, cx))
+            }),
+            _ => sort::by_field(tracks, field, direction, rows),
         }
     }
 

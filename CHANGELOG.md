@@ -7,14 +7,22 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-## [2.3.7] - 2026-12-01
+## [2.3.7] - 2026-12-02
 
 ### Added
 
+- Listen to internet radio stations from any service, manage stations (create, edit, reorder, import/export `.pls`/`.m3u`, pin, live now-playing ICY titles), and access station settings from **Radio stations** (`#1965`).
+- Right-click the playing song's artist to open its artist menu, and import playlists either from M3U/M3U8 files or folders (`#1950`, `#1953`).
 - Restored **Smart Shuffle (Vibes & Genre)** (`Shuffle::Off` -> `Shuffle::On` -> `Shuffle::Smart`), weighting upcoming tracks by genre tags, shared artists, album, local folder proximity, and duration.
+
+### Changed
+
+- Improve UI/playback performance: sleep idle audio/spectrum threads, SIMD cover resizing with `fast_image_resize`, zero-allocation library search ranking, batched Apple Music Widevine CDM decryption, shared OS TLS certificate verifier, and cached table row/tile scroll replay (`#1925`..`#1937`).
 
 ### Fixed
 
+- Update `ytmusic` (`22ee5d4`) so current YouTube player scripts (`e7620c75`) decode cleanly and the JS solver warms up in the background instead of stalling playback start by ~12 seconds.
+- Preserve clicks while keys repeat, hide unsupported artist/song menu actions by provider capability, keep held karaoke/code lyric spacing crisp after hyphens, and retry locked Soloist binary moves on Windows (`#1949`, `#1951`, `#1952`, `#1954`, `#1962`).
 - Render secondary/background vocal lanes in Code Mode as synchronized `// comment` lines matching the selected `CodeAnimation` (`Typing` or `Preset`) instead of running plain karaoke animations underneath code lines.
 - Stop marking duet counter-voice verses (`Voice::Counter`) as `// comment` backing vocals, prevent mid-word wrapping while typing comments/strings, forbid synthetic generic types (`<boolean>`, `<string>`, etc.) or word-by-word `().` / comma-split chains in `code_ai.rs`, preserve trailing `?` on question lyrics (`?;`), show pack-aware `code.svg` / `wifi-off.svg` status icons in the lyrics pill, and bump Code Mode cache key to `:v8`.
 

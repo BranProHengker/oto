@@ -18,15 +18,15 @@ use input::{
 use router::{Destination, navigate};
 use state::{AppSettings, Cover, FullscreenControlsAutohide, Playback, Queue, SideTab, Sonora};
 use ui::{
-    ActiveTheme as _, Artwork, Badge, Button, Flight, InlineLink, InlineLinks, Motion,
-    Motioned as _, Popup, Room, Scrollbar, Scrubber, ScrubberState, Springs, Sprung, TabBar, Text,
-    Visualizer, Zoom, clock, entering, snapped,
+    ActiveTheme as _, Artwork, Badge, Button, Flight, Motion, Motioned as _, Popup, Room,
+    Scrollbar, Scrubber, ScrubberState, Springs, Sprung, TabBar, Text, Visualizer, Zoom, clock,
+    entering, snapped,
 };
 
 use crate::chrome::{
     Aside, BarParts, COVER_GAP, PlayerBar, SessionsButton, TitleBarOptions, Volume, jam, members,
 };
-use crate::shared::menus::ItemMenu;
+use crate::shared::menus::{CardMenu, ItemMenu};
 use crate::shared::now_playing::track_details;
 use crate::shared::rooted::Rooted;
 use crate::shared::transport::{
@@ -410,9 +410,9 @@ impl FullscreenView {
 
     /// Whether anything under the pointer should hold the chrome awake. A hover flag only counts
     /// while the pointer is over the window: one set when it left stays set, and a stale flag
-    /// would keep the controls up for good. A Jam invite or a panel's track menu drawn over the
-    /// view holds it too, since the pointer over either never reaches the view and the cursor
-    /// would hide under it.
+    /// would keep the controls up for good. A Jam invite, a panel's track menu or an artist's
+    /// menu drawn over the view holds it too, since the pointer over any of them never reaches the
+    /// view and the cursor would hide under it.
     fn busy(&self, cx: &App) -> bool {
         let parked = self.volume.parked()
             || self.over_pill
@@ -426,6 +426,7 @@ impl FullscreenView {
             || self.volume.held
             || self.pending.is_some()
             || self.context_menu.is_some()
+            || CardMenu::open(cx)
             || (self.panel.is_some() && self.aside.read(cx).menu_open())
             || Sonora::global(cx).devices.read(cx).invite().is_some()
     }
@@ -831,21 +832,15 @@ impl FullscreenView {
             .when_some(track, |this, track| {
                 this.child(
                     div().flex().w_full().min_w_0().justify_center().child(
-                        InlineLinks::new(
+                        shared::cells::artist_links(
                             "fullscreen-artists",
-                            track.artist_refs.iter().map(|artist| {
-                                InlineLink::new(
-                                    artist.name.clone(),
-                                    artist.id.clone().map(Into::into),
-                                )
-                            }),
+                            track.artist_refs.clone(),
                             track.artists.clone(),
                             shared::quiet(&theme),
                         )
                         .text_size(theme.text(Text::Body))
                         .truncate()
-                        .when(shadowed, |this| this.text_shadow(shadow))
-                        .on_click(|id, cx| navigate(Destination::Artist(id), cx)),
+                        .when(shadowed, |this| this.text_shadow(shadow)),
                     ),
                 )
             })
@@ -1049,17 +1044,30 @@ impl FullscreenView {
         let empty = muted.opacity(0.3);
         let text = theme.text(Text::Tiny);
         let playback = self.playback.read(cx);
+        let streaming = playback.shown_listen_mode(cx).live();
+        let seekable = playback.has_shown_track(cx) && !streaming;
         let (elapsed, total) = playback.shown_time(cx);
-        // A track with no length, such as a radio station, has nowhere to seek to.
-        let seekable = playback.shown_track(cx).is_some() && !total.is_zero();
-        let progress = self.pending.unwrap_or_else(|| fraction(elapsed, total));
+        // A station has no length to fill and no elapsed time worth reading, as in the player bar
+        let progress = match streaming {
+            true => 0.,
+            false => self.pending.unwrap_or_else(|| fraction(elapsed, total)),
+        };
+        let elapsed_text = match streaming {
+            true => SharedString::default(),
+            false => clock(elapsed),
+        };
         let time_left = self.settings.read(cx).player_bar_time_left();
-        let end = end_clock(elapsed, total, time_left);
+        let mut end = end_clock(elapsed, total, time_left);
+        if streaming {
+            end.text = SharedString::default();
+            end.spoken = None;
+        }
         let width = text * clock_ems(total, time_left);
 
         let bubble = self
             .over_seek
             .or(self.pending)
+            .filter(|_| !streaming)
             .map(|at| (at, clock(total.mul_f32(at))));
 
         let label = move |id: &'static str, value: SharedString, align_end: bool| {
@@ -1081,7 +1089,7 @@ impl FullscreenView {
             .items_center()
             .gap_2()
             .w_full()
-            .child(label("fullscreen-elapsed", clock(elapsed), true))
+            .child(label("fullscreen-elapsed", elapsed_text, true))
             .child(
                 div().flex_1().min_w_0().child(
                     Scrubber::new(&self.seek, progress)

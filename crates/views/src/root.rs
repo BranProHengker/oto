@@ -13,7 +13,7 @@ use router::{Destination, NavigationEvent, back, forward, navigate};
 use state::{
     ArtistDetail, Detail, GenreDetails, Genres, HistoryState, Home, Io, Library, LibraryState,
     Network, Playback, Profile, Queue, Reconnected, SYSTEM_FONT, Scan, Search, Session,
-    SessionState, Shelf, SideTab, SongDetail, Sonora, Stations,
+    SessionState, Shelf, SideTab, SongDetail, Sonora,
 };
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 use ui::WindowFrame;
@@ -31,11 +31,13 @@ use crate::screens::search::SearchView;
 use crate::screens::settings::SettingsHeader;
 use crate::shared::ambient::{self, Ambient};
 use crate::shared::confirm::Confirm;
+use crate::shared::menus::CardMenu;
 use crate::shared::playlist_editor::PlaylistEditor;
 use crate::shared::playlist_importer::PlaylistImporter;
 use crate::shared::powerbar::{Powerbar, PowerbarEvent};
 use crate::shared::smart_playlist::SmartPlaylistEditor;
 use crate::shared::soloist::SoloistSetup;
+use crate::shared::station_editor::StationEditor;
 use crate::shared::tag_editor::TagEditor;
 use crate::shared::tracks::{LIBRARY_COLUMNS, album_columns};
 use crate::shared::transport::{CoverAway, CoverFade, CoverRoom, ShellSwap};
@@ -59,8 +61,8 @@ const TOAST_LAYER: usize = 1;
 struct Screens {
     home: Entity<HomeView>,
     history: Entity<HistoryView>,
-    radio: Entity<RadioView>,
     library: Entity<LibraryView>,
+    radio: Entity<RadioView>,
     artist: Option<Entity<ArtistView>>,
     artist_detail: Option<Entity<ArtistDetail>>,
     album: Option<Entity<DetailView>>,
@@ -96,6 +98,7 @@ struct Dialogs {
     playlist_editor: Entity<PlaylistEditor>,
     playlist_importer: Entity<PlaylistImporter>,
     smart_playlist_editor: Entity<SmartPlaylistEditor>,
+    station_editor: Entity<StationEditor>,
     tag_editor: Entity<TagEditor>,
     confirm: Entity<Confirm>,
     widevine: Entity<WidevinePrompt>,
@@ -112,6 +115,7 @@ impl Dialogs {
             playlist_editor: PlaylistEditor::entity(cx),
             playlist_importer: PlaylistImporter::entity(cx),
             smart_playlist_editor: SmartPlaylistEditor::entity(cx),
+            station_editor: StationEditor::entity(cx),
             tag_editor: TagEditor::entity(cx),
             confirm: Confirm::entity(cx),
             widevine: cx.new(WidevinePrompt::new),
@@ -123,11 +127,12 @@ impl Dialogs {
         }
     }
 
-    fn views(&self) -> [AnyView; 11] {
+    fn views(&self) -> [AnyView; 12] {
         [
             self.playlist_editor.clone().into(),
             self.playlist_importer.clone().into(),
             self.smart_playlist_editor.clone().into(),
+            self.station_editor.clone().into(),
             self.tag_editor.clone().into(),
             self.confirm.clone().into(),
             self.widevine.clone().into(),
@@ -282,8 +287,7 @@ impl Root {
         let home = cx.new(|cx| HomeView::new(home_state, playback.clone(), cx));
         let history = Sonora::global(cx).history.clone();
         let history = cx.new(|cx| HistoryView::new(history, playback.clone(), window, cx));
-        let stations = cx.new(|cx| Stations::new(session.clone(), io.clone(), cx));
-        let radio = cx.new(|cx| RadioView::new(stations, playback.clone(), cx));
+        let radio = cx.new(|cx| RadioView::new(playback.clone(), window, cx));
 
         let queries = cx.new(|cx| Search::new(session.clone(), library.clone(), io.clone(), cx));
         let suggestions =
@@ -425,8 +429,8 @@ impl Root {
             screens: Screens {
                 home,
                 history,
-                radio,
                 library: library_view,
+                radio,
                 artist: None,
                 artist_detail: None,
                 album: None,
@@ -735,6 +739,10 @@ impl Root {
                 let history = Sonora::global(cx).history.clone();
                 Box::new(move |cx| matches!(history.read(cx).state(), HistoryState::Loading))
             }
+            Destination::Radio => {
+                let radio = self.screens.radio.clone();
+                Box::new(move |cx| radio.read(cx).is_loading(cx))
+            }
             Destination::Library(_) => {
                 let session = Sonora::global(cx).session.clone();
                 let streaming = shelf(Shelf::Streaming);
@@ -785,6 +793,7 @@ impl Root {
                 let history = Sonora::global(cx).history.clone();
                 history.update(cx, |history, cx| history.reload(cx));
             }
+            Destination::Radio => self.screens.radio.update(cx, |radio, cx| radio.reload(cx)),
             Destination::Library(_) => library.update(cx, |library, cx| {
                 library.reload(Shelf::Streaming, cx);
                 library.reload(Shelf::Local, cx);
@@ -1046,6 +1055,11 @@ impl Root {
                 toolbar = Some(history.read(cx).toolbar());
                 history.into()
             }
+            Destination::Radio => {
+                let radio = self.screens.radio.clone();
+                toolbar = Some(radio.read(cx).toolbar());
+                radio.into()
+            }
             Destination::Library(tab) => {
                 self.screens
                     .library
@@ -1092,7 +1106,7 @@ impl Root {
             }
             Destination::Radio => {
                 let radio = self.screens.radio.clone();
-                radio.update(cx, |radio, cx| radio.open(cx));
+                toolbar = Some(radio.read(cx).toolbar());
                 radio.into()
             }
             Destination::Search => {
@@ -1320,7 +1334,7 @@ impl Render for Root {
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         let radius = crate::chrome::window_radius(Sonora::global(cx).settings.read(cx), cx, window);
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-        window.set_window_corner_radius(radius.unwrap_or_default());
+        window.set_client_corner_radii(gpui::Corners::all(radius.unwrap_or_default()));
         #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
         let radius: Option<gpui::Pixels> = None;
 
@@ -1488,6 +1502,8 @@ impl Render for Root {
                     .h(floor)
                     .child(deferred(self.toasts.clone()).with_priority(TOAST_LAYER)),
             )
+            // Mounted over both shells, so a menu left open while they swap draws once.
+            .child(CardMenu::entity(cx))
             .children(self.dialogs.views())
             .child(self.jam_invite.clone())
             .child(self.theme_invite.clone())

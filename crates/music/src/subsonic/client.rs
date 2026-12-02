@@ -25,8 +25,8 @@ use crate::subsonic::wire;
 use crate::{
     Album, AlbumCatalogue, AlbumDetail, Artist, ArtistProfile, Codec, CoverSize, Genre,
     GenreDetail, GenreItem, GenreSection, HomeFeed, MediaKind, MusicApi, Playlist, PlaylistDetail,
-    RadioSeed, Report, STATION_PREFIX, SUGGESTIONS, SavedArtist, SmartPlaylist, SmartRules,
-    Station, Track, Transcode, UserProfile, distinct_covers, is_station_id, iso_8601_to_epoch,
+    RadioSeed, RadioStation, Report, SUGGESTIONS, SavedArtist, SmartPlaylist, SmartRules,
+    StationDraft, Track, Transcode, UserProfile, distinct_covers, is_station_id, iso_8601_to_epoch,
 };
 
 const PORTRAIT_LIMIT: usize = 24;
@@ -982,9 +982,6 @@ impl MusicApi for SubsonicClient {
     }
 
     async fn track(&self, track_id: &str) -> Result<Track> {
-        if let Some(station) = track_id.strip_prefix(STATION_PREFIX) {
-            return Ok(self.station(station).await?.0.track());
-        }
         let song = self
             .client
             .get_song(track_id)
@@ -1737,7 +1734,7 @@ impl MusicApi for SubsonicClient {
             .find_map(|album| self.convert_album(album).cover))
     }
 
-    async fn stations(&self) -> Result<Vec<Station>> {
+    async fn radio_stations(&self) -> Result<Vec<RadioStation>> {
         let stations = self
             .client
             .get_internet_radio_stations()
@@ -1746,12 +1743,43 @@ impl MusicApi for SubsonicClient {
             .context("cannot load the radio stations")?;
         Ok(stations
             .into_iter()
-            .map(|station| Station {
+            .map(|station| RadioStation {
                 id: station.id,
                 name: station.name,
+                address: station.stream_url,
                 homepage: station.home_page_url.filter(|url| !url.trim().is_empty()),
+                cover: None,
             })
             .collect())
+    }
+
+    async fn add_radio_station(&self, draft: &StationDraft) -> Result<()> {
+        self.client
+            .create_internet_radio_station(&draft.address, &draft.name, draft.homepage.as_deref())
+            .await
+            .map_err(bare)
+            .context("cannot add the radio station")
+    }
+
+    async fn edit_radio_station(&self, id: &str, draft: &StationDraft) -> Result<()> {
+        self.client
+            .update_internet_radio_station(
+                id,
+                &draft.address,
+                &draft.name,
+                draft.homepage.as_deref(),
+            )
+            .await
+            .map_err(bare)
+            .context("cannot change the radio station")
+    }
+
+    async fn remove_radio_station(&self, id: &str) -> Result<()> {
+        self.client
+            .delete_internet_radio_station(id)
+            .await
+            .map_err(bare)
+            .context("cannot remove the radio station")
     }
 }
 
@@ -1940,43 +1968,6 @@ impl SubsonicClient {
             .error_for_status()
             .map_err(reqwest::Error::without_url)
             .context("the server refused the stream")
-    }
-
-    /// Opens a station's stream, or the playlist file that points at it, and answers once the
-    /// response headers are in. The address is the broadcaster's own, so it carries no
-    /// credentials for this server.
-    pub async fn open_station(&self, address: &str) -> Result<reqwest::Response> {
-        self.http
-            .get(address)
-            .send()
-            .await
-            .map_err(reqwest::Error::without_url)
-            .context("cannot reach the radio station")?
-            .error_for_status()
-            .map_err(reqwest::Error::without_url)
-            .context("the radio station refused the stream")
-    }
-
-    /// The station the server lists under `station_id`, with the address its stream plays from.
-    /// Subsonic has no call for one station, so this reads the whole list, which is short.
-    pub async fn station(&self, station_id: &str) -> Result<(Station, String)> {
-        let station = self
-            .client
-            .get_internet_radio_stations()
-            .await
-            .map_err(bare)
-            .context("cannot load the radio stations")?
-            .into_iter()
-            .find(|station| station.id == station_id)
-            .with_context(|| format!("the server lists no radio station {station_id}"))?;
-        Ok((
-            Station {
-                id: station.id,
-                name: station.name,
-                homepage: station.home_page_url,
-            },
-            station.stream_url,
-        ))
     }
 
     /// The lyrics the server holds for a track, by the OpenSubsonic `songLyrics` extension. A

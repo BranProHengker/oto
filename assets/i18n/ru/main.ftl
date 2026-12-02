@@ -104,7 +104,8 @@ menu-add-tracks-to-playlist = { $count ->
    *[other] Добавить { $count } треков в плейлист
 }
 menu-new-playlist = Новый плейлист
-menu-import-playlist = Импортировать плейлист или папку…
+menu-import-playlist = Импорт плейлиста…
+menu-playlist-from-folder = Плейлист из папки…
 menu-edit-tags = Изменить теги
 menu-no-playlists = Нет плейлистов
 menu-search-playlists = Поиск плейлиста

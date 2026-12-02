@@ -3,6 +3,10 @@
 //! A track id names a file, so a load only reads its header for the length and its tags for the
 //! ReplayGain, and a decoder opens over the file itself. The threads, the queue, the preload, the
 //! gapless join and the loudness gain are the engine's.
+//!
+//! Internet radio stations play through this engine too, whatever the provider, since they
+//! belong to no account. A station id carries the address of its stream, which
+//! [`crate::radio`] tunes in to.
 
 use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
@@ -11,19 +15,23 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, anyhow};
 use async_trait::async_trait;
 use rodio::Source as _;
+use rodio::source::SeekError;
 
 use super::{tags, wire};
 use crate::aac::Aac;
 use crate::engine::{self, Fetch, Loudness};
-use crate::{Encoding, PlaybackConfig, PlaybackEvents, PlaybackFactory, Player};
+use crate::radio::{self, Icy, Tuned};
+use crate::stream::Reader;
+use crate::{Encoding, IdKind, PlaybackConfig, PlaybackEvents, PlaybackFactory, Player};
 
 /// A file that opened and decodes, how long the decoder says it is, and the ReplayGain its tags
-/// carry.
+/// carry. A station tuned in to has its stream instead, and no length or loudness.
 #[derive(Clone)]
 pub struct Loaded {
     length: Option<Duration>,
     loudness: Option<Loudness>,
     encoding: Option<Encoding>,
+    tuned: Option<Tuned>,
 }
 
 #[derive(Default)]
@@ -40,15 +48,25 @@ struct Local;
 #[async_trait]
 impl Fetch for Local {
     type Loaded = Loaded;
-    type Source = rodio::Decoder<BufReader<Audio>>;
+    type Source = LocalSource;
 
     fn name(&self) -> &'static str {
         "local"
     }
 
     /// Opens the file off the engine's runtime to check it decodes, and reads its length, its
-    /// ReplayGain and its encoding while it is there.
+    /// ReplayGain and its encoding while it is there. A station is tuned in to instead.
     async fn load(&self, id: &str) -> Result<Loaded> {
+        if let IdKind::Station { address } = IdKind::of(id) {
+            let tuned = radio::tune(address).await?;
+            log::debug!("playback: tuned in to a radio station");
+            return Ok(Loaded {
+                length: None,
+                loudness: None,
+                encoding: None,
+                tuned: Some(tuned),
+            });
+        }
         let id = id.to_owned();
         tokio::task::spawn_blocking(move || {
             let length = decode(&id)?.total_duration();
@@ -57,6 +75,7 @@ impl Fetch for Local {
                 length,
                 loudness: tagged.as_ref().and_then(tags::loudness),
                 encoding: tagged.as_ref().and_then(tags::encoding),
+                tuned: None,
             })
         })
         .await
@@ -75,7 +94,20 @@ impl Fetch for Local {
         loaded.encoding
     }
 
-    fn open(&self, id: &str, _loaded: &Loaded, at: Duration) -> Option<Self::Source> {
+    fn titles(&self, loaded: &Loaded) -> Option<tokio::sync::watch::Receiver<Option<String>>> {
+        loaded.tuned.as_ref().map(Tuned::titles)
+    }
+
+    /// Opens the file at `at`. A station always starts live, wherever `at` points, since there
+    /// is nothing to seek to that it has already sent.
+    fn open(&self, id: &str, loaded: &Loaded, at: Duration) -> Option<LocalSource> {
+        if let Some(tuned) = &loaded.tuned {
+            return tuned
+                .decode()
+                .map(LocalSource::Station)
+                .inspect_err(|error| log::warn!("playback: cannot decode the station: {error:#}"))
+                .ok();
+        }
         let mut decoder = match decode(id) {
             Ok(decoder) => decoder,
             Err(error) => {
@@ -88,7 +120,61 @@ impl Fetch for Local {
         {
             log::warn!("playback: cannot start {id} at {}s: {error}", at.as_secs());
         }
-        Some(decoder)
+        Some(LocalSource::File(decoder))
+    }
+}
+
+/// Either a decoded file on disk or a live radio station stream.
+enum LocalSource {
+    File(rodio::Decoder<BufReader<Audio>>),
+    Station(rodio::Decoder<Reader<Icy>>),
+}
+
+impl Iterator for LocalSource {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            Self::File(decoder) => decoder.next(),
+            Self::Station(decoder) => decoder.next(),
+        }
+    }
+}
+
+impl rodio::Source for LocalSource {
+    fn current_span_len(&self) -> Option<usize> {
+        match self {
+            Self::File(decoder) => decoder.current_span_len(),
+            Self::Station(decoder) => decoder.current_span_len(),
+        }
+    }
+
+    fn channels(&self) -> rodio::ChannelCount {
+        match self {
+            Self::File(decoder) => decoder.channels(),
+            Self::Station(decoder) => decoder.channels(),
+        }
+    }
+
+    fn sample_rate(&self) -> rodio::SampleRate {
+        match self {
+            Self::File(decoder) => decoder.sample_rate(),
+            Self::Station(decoder) => decoder.sample_rate(),
+        }
+    }
+
+    fn total_duration(&self) -> Option<Duration> {
+        match self {
+            Self::File(decoder) => decoder.total_duration(),
+            Self::Station(decoder) => decoder.total_duration(),
+        }
+    }
+
+    fn try_seek(&mut self, pos: Duration) -> std::result::Result<(), SeekError> {
+        match self {
+            Self::File(decoder) => decoder.try_seek(pos),
+            Self::Station(decoder) => decoder.try_seek(pos),
+        }
     }
 }
 

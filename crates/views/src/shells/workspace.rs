@@ -18,7 +18,6 @@ use ui::{
 use crate::chrome::{
     AppNotice, Chrome, PlayerBar, SidebarLeft, SidebarRight, SwipeCue, TitleBarOptions, sheet_frame,
 };
-use crate::shared::menus::CardMenu;
 use crate::shells::Shell;
 
 /// How close in pixels a sliding sidebar has to come to its width to count as landed.
@@ -43,7 +42,6 @@ pub(crate) struct Workspace {
     player_bar: Entity<PlayerBar>,
     settings: Entity<AppSettings>,
     sidebar_right: Entity<SidebarRight>,
-    card_menu: Entity<CardMenu>,
     notice: Entity<AppNotice>,
     swipe_cue: Entity<SwipeCue>,
     content: AnyView,
@@ -106,7 +104,6 @@ impl Workspace {
             player_bar,
             settings,
             sidebar_right,
-            card_menu: CardMenu::entity(cx),
             notice: cx.new(AppNotice::new),
             swipe_cue: cx.new(SwipeCue::new),
             content,
@@ -559,7 +556,6 @@ impl Render for Workspace {
             // Deferred so the cards sit above the sidebars' resize grips. The root draws the
             // dialogs after the shell, so those still cover them.
             .child(deferred(self.notice.clone()))
-            .child(self.card_menu.clone())
     }
 }
 

@@ -145,6 +145,15 @@ pub trait Fetch: Send + Sync + 'static {
     /// this one. The default answers at once, which suits a track that is already on disk.
     async fn downloaded(&self, _loaded: &Self::Loaded) {}
 
+    /// What a live stream says it plays now, as it changes, for a track that names it. Every
+    /// track but a radio station answers `None`.
+    fn titles(
+        &self,
+        _loaded: &Self::Loaded,
+    ) -> Option<tokio::sync::watch::Receiver<Option<String>>> {
+        None
+    }
+
     /// How much of the track has arrived, from 0 to 1, when the fetch can tell. A download shows
     /// it as it goes.
     fn progress(&self, _loaded: &Self::Loaded) -> Option<f32> {
@@ -221,6 +230,8 @@ enum Command {
     Unline,
     Play,
     Pause,
+    /// Drop the track and its fetch, so nothing more of it downloads.
+    Stop,
     Seek(Duration),
     Gain(f32),
     Crossfade(Duration),
@@ -318,6 +329,10 @@ impl Player for Handle {
 
     fn pause(&self) {
         self.commands.send(Command::Pause).ok();
+    }
+
+    fn stop(&self) {
+        self.commands.send(Command::Stop).ok();
     }
 
     fn seek(&self, position: Duration) {
@@ -587,7 +602,7 @@ async fn engine_loop<F: Fetch>(
                             // already decoding, either still or through a gapless join
                             if joined {
                                 current = segued.take();
-                                watch_ahead(&fetch, &current, &ahead, &downloads, &mut watching);
+                                watch_ahead(&fetch, &current, &ahead, &downloads, &events, &mut watching);
                             }
                             jobs.send(Job::Resume).ok();
                             continue;
@@ -628,7 +643,7 @@ async fn engine_loop<F: Fetch>(
                             // Fetched already, so this starts on the next read.
                             Some(loaded) => {
                                 announce_length(&events, &id, fetch.length(&loaded));
-                                watching = Some(watch(&fetch, &id, &loaded, &downloads));
+                                watching = Some(watch(&fetch, &id, &loaded, &downloads, &events));
                                 jobs.send(Job::Play {
                                     id,
                                     loaded,
@@ -694,6 +709,19 @@ async fn engine_loop<F: Fetch>(
                         announcing = announcing.map(paused_now);
                         jobs.send(Job::Pause).ok();
                     }
+                    Command::Stop => {
+                        segued = None;
+                        waiting = None;
+                        epoch += 1;
+                        preloading = None;
+                        inflight = None;
+                        cue.clear();
+                        wanted = false;
+                        announcing = announcing.map(paused_now);
+                        jobs.send(Job::Stop).ok();
+                        watching = None;
+                        current = None;
+                    }
                     Command::Seek(position) => {
                         let Some(id) = current.clone() else { continue };
                         // Nothing is decoding this track while its fetch is out, so there is
@@ -751,7 +779,7 @@ async fn engine_loop<F: Fetch>(
                 let loaded = match result {
                     Ok(loaded) => loaded,
                     Err(error) => {
-                        log::warn!("playback: cannot load {id}: {error:#}");
+                        log::warn!("playback: cannot load {}: {error:#}", logged(&id));
                         if current_load {
                             awaited = None;
                             inflight = None;
@@ -773,7 +801,7 @@ async fn engine_loop<F: Fetch>(
                     awaited = None;
                     inflight = None;
                     announce_length(&events, &id, fetch.length(&loaded));
-                    watching = Some(watch(&fetch, &id, &loaded, &downloads));
+                    watching = Some(watch(&fetch, &id, &loaded, &downloads, &events));
                     jobs.send(Job::Play {
                         id,
                         loaded,
@@ -827,7 +855,7 @@ async fn engine_loop<F: Fetch>(
                     settle(&mut current, join);
                 }
                 if current != before {
-                    watch_ahead(&fetch, &current, &ahead, &downloads, &mut watching);
+                    watch_ahead(&fetch, &current, &ahead, &downloads, &events, &mut watching);
                 }
             }
             done = downloaded.recv() => {
@@ -900,23 +928,57 @@ fn announce_length(events: &UnboundedSender<PlaybackEvent>, id: &str, duration: 
     }
 }
 
-/// Waits on the download of `id` and reports it on `downloads` once all of it is in. The handle
-/// is aborted when the track stops being current, so a skipped track is not held open.
+/// How a track id is named in the log. A station's id holds its stream address, which can
+/// carry the listener's own token, so it is left out.
+fn logged(id: &str) -> &str {
+    match crate::is_station_id(id) {
+        true => "a radio station",
+        false => id,
+    }
+}
+
+/// Waits on the download of `id` and reports it on `downloads` once all of it is in, and passes
+/// on what a live stream says it plays as that changes. The handle is aborted when the track
+/// stops being current, so a skipped track is not held open.
 fn watch<F: Fetch>(
     fetch: &Arc<F>,
     id: &str,
     loaded: &F::Loaded,
     downloads: &UnboundedSender<String>,
+    events: &UnboundedSender<PlaybackEvent>,
 ) -> tokio::task::AbortHandle {
-    let (fetch, id, loaded, downloads) = (
+    let titles = fetch.titles(loaded);
+    let (fetch, id, loaded, downloads, events) = (
         fetch.clone(),
         id.to_owned(),
         loaded.clone(),
         downloads.clone(),
+        events.clone(),
     );
     tokio::spawn(async move {
-        fetch.downloaded(&loaded).await;
-        downloads.send(id).ok();
+        let named = id.clone();
+        let arrived = async move {
+            fetch.downloaded(&loaded).await;
+            downloads.send(id).ok();
+        };
+        let heard = async move {
+            let Some(mut titles) = titles else {
+                return;
+            };
+            loop {
+                let title = titles.borrow_and_update().clone();
+                events
+                    .send(PlaybackEvent::Titled {
+                        id: Some(named.clone()),
+                        title,
+                    })
+                    .ok();
+                if titles.changed().await.is_err() {
+                    return;
+                }
+            }
+        };
+        tokio::join!(arrived, heard);
     })
     .abort_handle()
 }
@@ -929,6 +991,7 @@ fn watch_ahead<F: Fetch>(
     current: &Option<String>,
     ahead: &Option<(String, F::Loaded)>,
     downloads: &UnboundedSender<String>,
+    events: &UnboundedSender<PlaybackEvent>,
     watching: &mut Option<tokio::task::AbortHandle>,
 ) {
     if let Some(handle) = watching.take() {
@@ -938,7 +1001,7 @@ fn watch_ahead<F: Fetch>(
         return;
     };
     if let Some((_, loaded)) = ahead.as_ref().filter(|(cached, _)| cached == id) {
-        *watching = Some(watch(fetch, id, loaded, downloads));
+        *watching = Some(watch(fetch, id, loaded, downloads, events));
     }
 }
 
@@ -1271,11 +1334,21 @@ fn audio_loop<F: Fetch>(
                 Err(TryRecvError::Empty) => None,
                 Err(TryRecvError::Disconnected) => return,
             },
-            (None, true) => match jobs.recv_timeout(Paced::poll()) {
-                Ok(job) => Some(job),
-                Err(RecvTimeoutError::Timeout) => None,
-                Err(RecvTimeoutError::Disconnected) => return,
-            },
+            (None, true) => {
+                let rate = current
+                    .as_ref()
+                    .map_or_else(|| paced.rate(), |held| held.rate);
+                let report_in = interval.saturating_sub(reported_at.elapsed());
+                let waited = match idle_wait(playing, joining.is_some(), rate, report_in) {
+                    Some(timeout) => jobs.recv_timeout(timeout),
+                    None => jobs.recv().map_err(|_| RecvTimeoutError::Disconnected),
+                };
+                match waited {
+                    Ok(job) => Some(job),
+                    Err(RecvTimeoutError::Timeout) => None,
+                    Err(RecvTimeoutError::Disconnected) => return,
+                }
+            }
         };
         let job = job.map(|job| match job {
             Job::Seek(position) => Job::Seek(latest_seek(&jobs, position, &mut stashed)),
@@ -1677,6 +1750,19 @@ fn audio_loop<F: Fetch>(
             Ok(queued) => written += queued as u64,
             Err(_) => return,
         }
+    }
+}
+
+/// How long an idle audio thread waits for a job, or `None` to wait however long the next one
+/// takes. A pending join keeps the short poll even paused, as the output can take a few samples
+/// after a pause and the join's events land on the sample, and a full queue while playing frees a
+/// place once per chunk at `rate` Hz with the next position report due in `report_in`.
+fn idle_wait(playing: bool, joining: bool, rate: u32, report_in: Duration) -> Option<Duration> {
+    let chunk = Duration::from_secs_f64(CHUNK as f64 / f64::from(rate.max(1)));
+    match (playing, joining) {
+        (_, true) => Some(Paced::poll()),
+        (false, false) => None,
+        (true, false) => Some(report_in.min(chunk).max(Paced::poll())),
     }
 }
 

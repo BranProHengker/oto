@@ -308,19 +308,30 @@ impl Devices {
 
     /// Addresses the provider's queue through its metadata cache without copying the play order.
     pub(crate) fn queue_tracks(&self, position: QueuePosition) -> Option<Track> {
+        let listed = self.queue_row(position)?;
+        let mut track = self.listed.get(&listed.id)?.clone();
+        track.added_by = listed.added_by.as_deref().and_then(|id| self.known(id));
+        Some(track)
+    }
+
+    /// Whether [`Self::queue_tracks`] has a song at `position`, without copying it.
+    pub(crate) fn has_queue_track(&self, position: QueuePosition) -> bool {
+        self.queue_row(position)
+            .is_some_and(|listed| self.listed.contains_key(&listed.id))
+    }
+
+    /// The remote queue's row at `position`, where past places count readable rows only.
+    fn queue_row(&self, position: QueuePosition) -> Option<&QueuedTrack> {
         let remote = &self.elsewhere()?.state;
-        let listed = match position {
+        match position {
             QueuePosition::Past(at) => remote
                 .previous
                 .iter()
                 .filter(|row| self.readable(&row.id))
-                .nth(at)?,
-            QueuePosition::Current => remote.track.as_ref()?,
-            QueuePosition::Upcoming(at) => remote.upcoming.get(at)?,
-        };
-        let mut track = self.listed.get(&listed.id)?.clone();
-        track.added_by = listed.added_by.as_deref().and_then(|id| self.known(id));
-        Some(track)
+                .nth(at),
+            QueuePosition::Current => remote.track.as_ref(),
+            QueuePosition::Upcoming(at) => remote.upcoming.get(at),
+        }
     }
 
     /// Counts readable rows, stopping upcoming at the first gap so Next never names a later song.
@@ -1161,7 +1172,8 @@ impl Devices {
         if current.as_deref() != Some(&id) {
             return None;
         }
-        let local = music::is_local_id(&id);
+        // a file or a station plays only here, so it is never published to the other devices
+        let local = music::plays_locally(&id);
         let playing = playback.wants_playing();
         if playing && !self.claimed {
             self.claimed = true;

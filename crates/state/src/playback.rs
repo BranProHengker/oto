@@ -57,6 +57,8 @@ enum Intent {
     Pause,
 }
 
+use crate::live::ListenMode;
+use crate::on_air::OnAir;
 use crate::queue::{Queue, QueuePlacement, Shuffle};
 use serde::{Deserialize, Serialize};
 
@@ -83,6 +85,9 @@ const SEEK_SNAP: Duration = Duration::from_millis(100);
 const PRELOAD_BEFORE_END: Duration = Duration::from_secs(10);
 const SKIP_DEBOUNCE: Duration = Duration::from_millis(250);
 const RESTART_WINDOW: Duration = Duration::from_secs(3);
+/// How long a radio station has to have played before its end counts as a dropped connection
+/// worth tuning in to again.
+const LIVE_RETUNE_AFTER: Duration = Duration::from_secs(10);
 const KEY_COOLDOWN: Duration = Duration::from_secs(1);
 /// How long after a play or pause press an engine event saying the opposite is taken for the
 /// echo of an earlier press rather than news. Past it the engine is believed again, so a pause
@@ -522,6 +527,8 @@ impl From<&Pin> for Origin {
             PinKind::Artist => Origin::artist(pin.id.clone()),
             PinKind::Song => Origin::radio(pin.id.clone()),
             PinKind::Liked => Origin::saved(),
+            // A station is tuned in rather than fetched, so its origin is one nothing loads
+            PinKind::Station => Origin::of(Whence::Local, pin.id.clone()),
         };
         origin.named(pin.title.clone())
     }
@@ -593,6 +600,8 @@ pub struct Playback {
     /// Notified on each position report, which notifies nothing else.
     ticks: Entity<PositionTick>,
     track: Option<Track>,
+    /// What a radio station says it plays, laid over `track` while that station plays.
+    on_air: OnAir,
     engine: Option<Box<dyn Player>>,
     local_engine: Option<Box<dyn Player>>,
     session: Entity<Session>,
@@ -858,6 +867,7 @@ impl Playback {
             seek_in_flight: None,
             seek_next: None,
             stale_positions: 0,
+            on_air: OnAir::default(),
             seek_target: None,
             intent: Intent::Pause,
             pressed: None,
@@ -933,6 +943,30 @@ impl Playback {
         }
     }
 
+    /// Whether [`Self::shown_track`] has a track, without copying it.
+    /// How the shown track is listened to, the other device's while one is steered, without
+    /// copying this app's own track out.
+    pub fn shown_listen_mode(&self, cx: &App) -> ListenMode {
+        match self.steering(cx) {
+            Some((devices, _)) => ListenMode::of(
+                devices
+                    .read(cx)
+                    .queue_tracks(crate::QueuePosition::Current)
+                    .as_ref(),
+            ),
+            None => self.listen_mode(),
+        }
+    }
+
+    pub fn has_shown_track(&self, cx: &App) -> bool {
+        match self.steering(cx) {
+            Some((devices, _)) => devices
+                .read(cx)
+                .has_queue_track(crate::QueuePosition::Current),
+            None => self.track.is_some(),
+        }
+    }
+
     /// Who queued the shown track by hand, when the queue knows them by name. A track that plays
     /// on from an album or a playlist names nobody, even where the playlist credits whoever added
     /// it, so in a Jam this always answers who picked the song.
@@ -1004,7 +1038,7 @@ impl Playback {
         let Some(id) = tracks
             .get(index)
             .and_then(|track| track.id.clone())
-            .filter(|id| !music::is_local_id(id))
+            .filter(|id| !music::plays_locally(id))
         else {
             return false;
         };
@@ -1055,7 +1089,7 @@ impl Playback {
 
     /// The engine a track id belongs to: local files have their own.
     fn engine_for(&self, id: &str) -> Option<&dyn Player> {
-        match music::is_local_id(id) {
+        match music::plays_locally(id) {
             true => self.local_engine.as_deref(),
             false => self.engine.as_deref(),
         }
@@ -1107,14 +1141,19 @@ impl Playback {
         cx.notify();
     }
 
-    /// Pauses the engine the new track does not belong to, so the two never sound at once.
+    /// Pauses the engine the new track does not belong to, so the two never sound at once. A
+    /// station that played there is stopped, or its broadcast would keep downloading.
     fn silence_other(&self, id: &str) {
-        let other = match music::is_local_id(id) {
+        let other = match music::plays_locally(id) {
             true => self.engine.as_deref(),
             false => self.local_engine.as_deref(),
         };
-        if let Some(engine) = other {
-            engine.pause();
+        let Some(engine) = other else {
+            return;
+        };
+        match self.listen_mode().holds_place() {
+            true => engine.pause(),
+            false => engine.stop(),
         }
     }
 
@@ -1125,6 +1164,9 @@ impl Playback {
     }
 
     fn preload_internal(&mut self, track: &Track, segue: bool) {
+        if !ListenMode::of(Some(track)).fetches_ahead() {
+            return;
+        }
         let Some(id) = track.id.as_deref() else {
             return;
         };
@@ -1138,7 +1180,7 @@ impl Playback {
         // A gapless join only ever happens inside one engine. Lining a track up in the engine
         // the current track does not play through would join it to whatever that engine last
         // held, and the load that follows would resume that track instead of this one.
-        let segue = segue && music::is_local_id(id) == self.local_active();
+        let segue = segue && music::plays_locally(id) == self.local_active();
         if self
             .preloaded
             .as_ref()
@@ -1170,7 +1212,12 @@ impl Playback {
         let Some(id) = track.id.clone() else {
             return self.failed(format!("{} has no track id", track.name), cx);
         };
-        let is_local = music::is_local_id(&id);
+        // a station is heard where its broadcast is now, wherever a resume or a session says
+        let at = match ListenMode::of(Some(track)).holds_place() {
+            true => at,
+            false => Duration::ZERO,
+        };
+        let is_local = music::plays_locally(&id);
         if !is_local {
             match self.refused {
                 Some(Refusal::Keys) => return self.refuse(cx),
@@ -1195,7 +1242,8 @@ impl Playback {
             self.throttles = 0;
         }
 
-        self.track = Some(track.clone());
+        // a station tuned in again starts bare, rather than as the song it last named
+        self.track = Some(self.on_air.reset(track));
         self.state = PlaybackState::Loading;
         self.position = at;
         self.clock.reset(at, false);
@@ -1325,8 +1373,9 @@ impl Playback {
         if !seed.playable {
             return self.failed(format!("{} is not available to stream", seed.name), cx);
         }
-        if music::is_station_id(&id) {
-            return;
+        // a station has no radio of songs like it, so it plays on its own
+        if ListenMode::of(Some(seed)).live() {
+            return self.start(vec![seed.clone()], 0, None, cx);
         }
 
         let origin = Origin::radio(id.clone()).named(seed.name.clone());
@@ -1433,12 +1482,16 @@ impl Playback {
         if tracks.is_empty() {
             return playing.then_some(placement);
         }
+        // the device that plays keeps its own queue, whatever this one holds
         if let Some(sent) = self.queue_elsewhere(&tracks, cx) {
             let placed = match placement {
                 QueuePlacement::Gap(gap) => QueuePlacement::Gap(gap),
                 _ => QueuePlacement::End,
             };
             return sent.then_some(placed);
+        }
+        if self.mixes(&tracks, cx) {
+            return None;
         }
         if !playing {
             self.begin(tracks, 0, origin, cx);
@@ -1474,7 +1527,7 @@ impl Playback {
         let mut kept = false;
         for track in tracks {
             match track.id.clone() {
-                Some(id) if music::is_local_id(&id) => kept = true,
+                Some(id) if music::plays_locally(&id) => kept = true,
                 Some(id) => devices
                     .read(cx)
                     .control(&steered.device.id, Command::Enqueue { id, added_by: None }),
@@ -1600,8 +1653,11 @@ impl Playback {
     }
 
     /// Fetches a pinned collection and inserts it `gap` tracks ahead, or at the end. A pinned
-    /// song goes in on its own, without an origin.
+    /// song goes in on its own, without an origin, and a station never joins songs at all.
     pub fn enqueue_pin(&mut self, pin: &Pin, gap: Option<usize>, cx: &mut Context<Self>) {
+        if pin.kind == PinKind::Station {
+            return;
+        }
         let origin = (pin.kind != PinKind::Song).then(|| Origin::from(pin));
         self.enqueue_from(
             &pin.id,
@@ -1933,9 +1989,13 @@ impl Playback {
         if self.steering(cx).is_some() {
             return true;
         }
-        let queue = self.queue.read(cx);
-        queue.ahead() > 0
-            || (self.repeat == Repeat::All && (queue.current().is_some() || queue.has_previous()))
+        let sections = &self.queue.read(cx).sections;
+        self.listen_mode().can_next(
+            self.repeat,
+            sections.upcoming,
+            sections.past,
+            sections.current,
+        )
     }
 
     /// Skips to the next playable track.
@@ -1946,7 +2006,7 @@ impl Playback {
         self.fetch = None;
         let start = self.burst();
         // Next on the last song of a repeating queue wraps like the end of the song does
-        if self.repeat == Repeat::All && self.queue.read(cx).ahead() == 0 {
+        if self.repeat_in_effect() == Repeat::All && self.queue.read(cx).ahead() == 0 {
             if let Some(track) = self.queue.update(cx, |queue, cx| queue.rewind(cx)) {
                 self.follow_after(track, start, cx);
             }
@@ -2146,7 +2206,7 @@ impl Playback {
         let Some(id) = seed.id.clone() else {
             return self.forget_similar(cx);
         };
-        if !self.stations(&id, cx) {
+        if ListenMode::of_id(Some(&id)).live() || !self.stations(&id, cx) {
             return self.forget_similar(cx);
         }
         if self.seeded.as_deref() == Some(id.as_str()) {
@@ -2193,6 +2253,9 @@ impl Playback {
     /// Switches the repeat mode and remembers it in settings.
     pub fn set_repeat(&mut self, repeat: Repeat, cx: &mut Context<Self>) {
         if self.steer(|_| Command::Repeat(repeat), cx) {
+            return;
+        }
+        if !self.listen_mode().reorders() {
             return;
         }
         if self.repeat == repeat {
@@ -2246,6 +2309,9 @@ impl Playback {
         if self.steer(|_| Command::Shuffle(shuffle.is_on()), cx) {
             return;
         }
+        if !self.listen_mode().reorders() {
+            return;
+        }
         self.queue
             .update(cx, |queue, cx| queue.set_shuffle(shuffle, cx));
     }
@@ -2278,6 +2344,10 @@ impl Playback {
     /// Decides what follows a track that ended: the same one on repeat-one, the queue's start
     /// on repeat-all, more radio when it is on and the queue ran out, else the next in line.
     fn advance(&mut self, ended: Option<Track>, cx: &mut Context<Self>) {
+        // A station that ended at once would only end again, so repeat never sends it back
+        if ListenMode::of(ended.as_ref()).live() {
+            return self.segue_queue(cx);
+        }
         match self.repeat {
             Repeat::One => match ended {
                 Some(track) => self.load_after(&track, Start::Segue, cx),
@@ -2401,12 +2471,74 @@ impl Playback {
     /// past its lead-in, or nothing to go back to. A radio station cannot restart, so it always
     /// goes back when there is somewhere to go.
     fn restarts(&self, cx: &App) -> bool {
-        let Some(track) = self.track.as_ref() else {
+        if self.track.is_none() {
             return false;
-        };
-        let station = track.id.as_deref().is_some_and(music::is_station_id);
+        }
         !self.queue.read(cx).has_previous()
-            || (!station && self.live_position() > self.restart_at() + RESTART_WINDOW)
+            || (self.listen_mode().holds_place()
+                && self.live_position() > self.restart_at() + RESTART_WINDOW)
+    }
+
+    /// The station `id` as listed, without the song it says it plays, while it is the one that
+    /// plays.
+    pub fn bare_station(&self, id: &str) -> Option<Track> {
+        self.on_air.bare(id).cloned()
+    }
+
+    /// How the current track is listened to, which decides the rules of the queue around it.
+    pub fn listen_mode(&self) -> ListenMode {
+        ListenMode::of(self.track.as_ref())
+    }
+
+    /// The repeat that steers next and previous.
+    fn repeat_in_effect(&self) -> Repeat {
+        self.listen_mode().repeat(self.repeat)
+    }
+
+    /// Tunes in to the last station in the queue, which is what previous does on the first one.
+    fn last_station(&mut self, cx: &mut Context<Self>) {
+        let ahead = self.queue.read(cx).upcoming().len();
+        if ahead == 0 {
+            return;
+        }
+        self.fetch = None;
+        let start = self.burst();
+        let last = crate::QueuePosition::Upcoming(ahead - 1);
+        let Some(track) = self.queue.update(cx, |queue, cx| queue.select(last, cx)) else {
+            return;
+        };
+        self.load_after(&track, start, cx);
+    }
+
+    /// Whether `tracks` would put songs and radio stations in one queue, which never happens.
+    pub fn mixes(&self, tracks: &[Track], cx: &App) -> bool {
+        crate::live::mixes(tracks, self.queue.read(cx).current())
+    }
+
+    /// Stops a station rather than pausing it. Its stream is dropped, so nothing piles up while
+    /// it is silent, and play tunes in again where the broadcast is by then.
+    fn stop_live(&mut self, cx: &mut Context<Self>) {
+        self.intent = Intent::Pause;
+        self.pressed = Some(Instant::now());
+        if let Some(engine) = self.active_engine() {
+            engine.stop();
+        }
+        if let Some(track) = self.track.take() {
+            self.track = Some(self.on_air.reset(&track));
+        }
+        self.resume_at = Some(Duration::ZERO);
+        self.resume_ready = false;
+        self.state = PlaybackState::Paused;
+        self.position = Duration::ZERO;
+        self.clock.reset(Duration::ZERO, false);
+        cx.notify();
+    }
+
+    /// Whether a station that just ended was cut off rather than refused. A station never ends
+    /// on its own, so one that played for a while lost its connection and is tuned in again.
+    /// One that ends at once would only end again, so it moves on like any track.
+    fn dropped_live(&self) -> bool {
+        self.listen_mode().live() && self.live_position() >= LIVE_RETUNE_AFTER
     }
 
     /// Where the current track's music starts, past an opening SponsorBlock skips.
@@ -2431,6 +2563,9 @@ impl Playback {
     pub fn previous(&mut self, cx: &mut Context<Self>) {
         if self.steer(|_| Command::Previous, cx) {
             return;
+        }
+        if self.listen_mode().wraps_back() && !self.queue.read(cx).has_previous() {
+            return self.last_station(cx);
         }
         if self.restarts(cx) {
             return self.seek(self.restart_at(), cx);
@@ -2526,7 +2661,12 @@ impl Playback {
         let Some(track) = self.track.clone() else {
             return;
         };
-        let Some(id) = track.id.as_deref().filter(|_| track.playable) else {
+        // A station held paused would download the broadcast the whole time, so play tunes in
+        let Some(id) = track
+            .id
+            .as_deref()
+            .filter(|_| track.playable && ListenMode::of(Some(&track)).holds_place())
+        else {
             return;
         };
         let Some(engine) = self.engine_for(id) else {
@@ -2582,7 +2722,11 @@ impl Playback {
 
     /// Writes the position to settings for resuming, every few seconds or when `force`d.
     fn remember(&mut self, force: bool, cx: &mut Context<Self>) {
-        let position = self.position;
+        // a station has no place to come back to, so the next launch tunes in afresh
+        let position = match self.listen_mode().holds_place() {
+            true => self.position,
+            false => Duration::ZERO,
+        };
         if !force && position.abs_diff(self.stored) < RESUME_STEP {
             return;
         }
@@ -2595,6 +2739,9 @@ impl Playback {
     pub fn pause(&mut self, cx: &mut Context<Self>) {
         if self.steer(|_| Command::Pause, cx) {
             return;
+        }
+        if !self.listen_mode().holds_place() {
+            return self.stop_live(cx);
         }
         self.intent = Intent::Pause;
         self.pressed = Some(Instant::now());
@@ -2768,6 +2915,9 @@ impl Playback {
         if station.is_some_and(music::is_station_id) {
             return;
         }
+        if !self.listen_mode().holds_place() {
+            return;
+        }
         if self.resume_at.is_some() {
             self.resume_at = Some(position);
             if self.resume_ready
@@ -2901,6 +3051,42 @@ impl Playback {
 
     pub fn track(&self) -> Option<&Track> {
         self.track.as_ref()
+    }
+
+    /// Shows the song the playing station says it plays in place of the station, or the station
+    /// again once it names nothing, and looks up the song's cover.
+    fn hear(&mut self, title: Option<String>, cx: &mut Context<Self>) {
+        // a title still on its way when the station was stopped names nothing that plays
+        if self.intent == Intent::Pause {
+            return;
+        }
+        let Some(playing) = self.track.as_ref().filter(|_| self.listen_mode().live()) else {
+            return;
+        };
+        let (shown, lookup) = self.on_air.hear(playing, title);
+        self.track = Some(shown);
+        cx.notify();
+        let Some(lookup) = lookup else {
+            return;
+        };
+        let searched = lookup.run(cx);
+        let task = cx.spawn(async move |this, cx| {
+            let (title, found) = searched.await;
+            this.update(cx, |this, cx| {
+                let Some(cover) = this.on_air.found(&title, found) else {
+                    return;
+                };
+                // a song played since then keeps its own cover
+                if this.listen_mode().live()
+                    && let Some(track) = this.track.as_mut()
+                {
+                    track.cover = Some(cover);
+                    cx.notify();
+                }
+            })
+            .ok();
+        });
+        self.on_air.hold(task);
     }
 
     pub fn is_loading(&self) -> bool {
@@ -3252,7 +3438,7 @@ impl Playback {
         self.track
             .as_ref()
             .and_then(|track| track.id.as_deref())
-            .is_some_and(music::is_local_id)
+            .is_some_and(music::plays_locally)
     }
 
     /// Rebuilds the streaming engine after a setting it was configured with changed, resuming
@@ -3520,6 +3706,7 @@ impl Playback {
             BackendEvent::Position { .. }
             | BackendEvent::Length { .. }
             | BackendEvent::Downloaded { .. }
+            | BackendEvent::Titled { .. }
             | BackendEvent::Loading { .. } => {}
             BackendEvent::Playing { .. }
             | BackendEvent::Paused { .. }
@@ -3617,6 +3804,7 @@ impl Playback {
                 self.follow_up_seek(cx);
             }
             BackendEvent::Downloaded { .. } => self.preload_upcoming(false, cx),
+            BackendEvent::Titled { title, .. } => self.hear(title, cx),
             BackendEvent::Length { duration, .. } => {
                 if let Some(track) = self.track.as_mut()
                     && !duration.is_zero()
@@ -3624,6 +3812,18 @@ impl Playback {
                 {
                     track.duration = duration;
                 }
+            }
+            // an end already on its way when the listener stopped the station moves nowhere
+            BackendEvent::Ended { .. }
+                if self.listen_mode().live() && self.intent == Intent::Pause => {}
+            BackendEvent::Ended { .. } if self.dropped_live() => {
+                let Some(station) = self.track.clone() else {
+                    return;
+                };
+                log::info!("playback: the station stopped sending, tuning in again");
+                // a fresh load, since the station's decoder is gone and a seamless one would
+                // resume nothing
+                self.load_after(&station, Start::Retry, cx);
             }
             BackendEvent::Ended { .. } => {
                 let ended = self.track.take();
@@ -3734,7 +3934,7 @@ impl Playback {
     fn teardown(&mut self, cx: &mut Context<Self>) {
         self.task = None;
         self.engine = None;
-        self.signals.retain(|(id, _)| music::is_local_id(id));
+        self.signals.retain(|(id, _)| music::plays_locally(id));
 
         if !self.local_active() {
             self.load = None;
@@ -3941,10 +4141,12 @@ fn unheard(tracks: &mut Vec<Track>, heard: &HashSet<String>) {
     });
 }
 
+/// The song page a toast about `track` links to. A radio station has none.
 fn song_target(track: &Track) -> Option<Target> {
     track
         .id
         .as_deref()
+        .filter(|id| !music::is_station_id(id))
         .map(|id| Target::Song(SharedString::from(id.to_owned())))
 }
 

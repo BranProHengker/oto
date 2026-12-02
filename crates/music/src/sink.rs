@@ -499,8 +499,8 @@ impl Paced {
         Ok(())
     }
 
-    /// How long a full queue takes to play out. This is how far a decoder runs ahead of what
-    /// is heard, so it is also the longest a paused writer waits before it sees a command.
+    /// The short wait between looks at the queue, for a writer that has to see the moment a
+    /// given sample is heard, as at a gapless join.
     pub const fn poll() -> Duration {
         DRAIN_POLL
     }

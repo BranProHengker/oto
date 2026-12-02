@@ -27,9 +27,9 @@ impl LibraryTab {
 }
 
 /// A row the sidebar can hide from Settings. The four library pages are rows of their own,
-/// each opening its page of the merged streaming and local library. Radio follows them, and only
-/// for a provider that lists stations. History and Settings always sit in the account menu, so
-/// their rows are optional and stay out of the sidebar until asked for.
+/// each opening its page of the merged streaming and local library. History and Settings always
+/// sit in the account menu, so their rows are optional and stay out of the sidebar until asked for.
+/// Radio follows the library rows, but only while there is a station to play.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NavEntry {
     Home,
@@ -182,13 +182,14 @@ pub enum SettingsPage {
     About,
     LyricsSources,
     MusicFolders,
+    RadioStations,
     Accounts,
     LrcStudio,
 }
 
 impl SettingsPage {
     /// Every page, the sections first and the drill-ins after them.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::Providers,
         Self::General,
         Self::Appearance,
@@ -205,6 +206,7 @@ impl SettingsPage {
         Self::LrcStudio,
         Self::LyricsSources,
         Self::MusicFolders,
+        Self::RadioStations,
         Self::Accounts,
     ];
 
@@ -225,6 +227,7 @@ impl SettingsPage {
             Self::About => "about",
             Self::LyricsSources => "lyrics-sources",
             Self::MusicFolders => "music-folders",
+            Self::RadioStations => "radio-stations",
             Self::Accounts => "accounts",
             Self::LrcStudio => "lrc-studio",
         }
@@ -247,6 +250,7 @@ impl SettingsPage {
             Self::About => "settings-page-about",
             Self::LyricsSources => "settings-page-lyrics-sources",
             Self::MusicFolders => "settings-page-music-folders",
+            Self::RadioStations => "settings-radio-stations",
             Self::Accounts => "settings-accounts",
             Self::LrcStudio => "settings-page-lrc-studio",
         }
@@ -256,7 +260,7 @@ impl SettingsPage {
     pub fn parent(self) -> Option<Self> {
         match self {
             Self::LyricsSources => Some(Self::Lyrics),
-            Self::MusicFolders | Self::Accounts => Some(Self::Providers),
+            Self::MusicFolders | Self::RadioStations | Self::Accounts => Some(Self::Providers),
             _ => None,
         }
     }
@@ -268,9 +272,12 @@ impl SettingsPage {
     /// The tab the page shows in. A drill-in belongs to its parent's tab.
     pub fn tab(self) -> SettingsTab {
         match self {
-            Self::Providers | Self::MusicFolders | Self::Accounts | Self::General | Self::About => {
-                SettingsTab::General
-            }
+            Self::Providers
+            | Self::MusicFolders
+            | Self::RadioStations
+            | Self::Accounts
+            | Self::General
+            | Self::About => SettingsTab::General,
             Self::Appearance | Self::PlayerBar | Self::NowPlaying => SettingsTab::Appearance,
             Self::Lyrics | Self::LyricsSources => SettingsTab::Lyrics,
             Self::Playback | Self::Sound | Self::Storage => SettingsTab::Playback,
@@ -382,7 +389,7 @@ pub enum Destination {
     Artist(SharedString),
     User(SharedString),
     Genre(SharedString),
-    /// The internet radio stations of a provider that lists them.
+    /// The internet radio stations Sonora and the signed-in server keep.
     Radio,
     Search,
     Settings(SettingsPage),
@@ -400,6 +407,7 @@ impl From<&ui::Pin> for Destination {
             ui::PinKind::Playlist => Destination::Playlist(id),
             ui::PinKind::Song => Destination::Song(id),
             ui::PinKind::Liked => Destination::Library(LibraryTab::Songs),
+            ui::PinKind::Station => Destination::Radio,
         }
     }
 }

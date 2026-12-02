@@ -30,6 +30,7 @@ pub mod output;
 pub mod plex;
 pub mod potoken;
 pub mod progress;
+pub mod radio;
 mod redact;
 pub mod scrobble;
 mod sink;
@@ -38,9 +39,11 @@ pub mod soloist;
 mod spectrum;
 mod sponsorblock;
 pub mod spotify;
+pub mod stations;
 mod stream;
 pub mod subsonic;
 pub mod tidal;
+pub mod tls;
 mod trim;
 pub mod trouble;
 pub mod vault;
@@ -66,9 +69,9 @@ pub use models::{
     Album, AlbumCatalogue, AlbumDetail, Arrival, Artist, ArtistCatalogue, ArtistProfile, ArtistRef,
     Contributor, CoverSize, Credit, Found, Genre, GenreDetail, GenreItem, GenreSection, HomeFeed,
     ImportedPlaylist, Lyrics, LyricsHit, LyricsLane, LyricsLine, LyricsQuery, LyricsWord,
-    PinOutcome, PinTarget, PinTargetKind, Playlist, PlaylistDetail, ReleaseType, RomanizedText,
-    SavedArtist, Station, Track, TrackKey, TrackTags, UserDetail, UserProfile, Voice,
-    WritingSystem,
+    PinOutcome, PinTarget, PinTargetKind, Playlist, PlaylistDetail, RadioStation, ReleaseType,
+    RomanizedText, SavedArtist, StationDraft, Track, TrackKey, TrackTags, UserDetail, UserProfile,
+    Voice, WritingSystem,
 };
 pub use output::{Server as SoundServer, missing_bridge};
 pub use redact::redact;
@@ -83,7 +86,11 @@ pub const LOCAL_TRACK_PREFIX: &str = "local:";
 pub const LOCAL_ALBUM_PREFIX: &str = "local-album:";
 pub const LOCAL_ARTIST_PREFIX: &str = "local-artist:";
 pub const LOCAL_PLAYLIST_PREFIX: &str = "local-playlist:";
-/// What the track id of an internet radio station starts with, ahead of the station's own id.
+/// Browse categories derived from the genre tags of local files.
+pub const LOCAL_GENRE_PREFIX: &str = "local-genre:";
+/// What the track id of an internet radio station starts with, ahead of the address its stream
+/// plays from. The address is the whole of the rest, so a queued station plays without asking
+/// anyone where it lives.
 pub const STATION_PREFIX: &str = "station:";
 
 /// The most recommendations a provider hands one list of an album or artist page, so a
@@ -93,22 +100,61 @@ pub const SUGGESTIONS: usize = 10;
 /// The duration tolerance for recognizing the same recording across releases.
 const SAME_SONG: Duration = Duration::from_secs(5);
 
+/// What an id names, read from it once: something the signed-in provider keeps, something of
+/// the music folder, or an internet radio station with the address its stream plays from. A
+/// provider's id is opaque, so only the ids Sonora makes itself carry a prefix to tell them apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IdKind<'a> {
+    Provider(&'a str),
+    Local(&'a str),
+    Station { address: &'a str },
+}
+
+impl<'a> IdKind<'a> {
+    pub fn of(id: &'a str) -> Self {
+        if let Some(address) = id.strip_prefix(STATION_PREFIX) {
+            return Self::Station { address };
+        }
+        let local = [
+            LOCAL_TRACK_PREFIX,
+            LOCAL_ALBUM_PREFIX,
+            LOCAL_ARTIST_PREFIX,
+            LOCAL_PLAYLIST_PREFIX,
+            LOCAL_GENRE_PREFIX,
+        ]
+        .iter()
+        .any(|prefix| id.starts_with(prefix));
+        match local {
+            true => Self::Local(id),
+            false => Self::Provider(id),
+        }
+    }
+
+    /// Whether it plays through the engine of local files rather than the provider's: a file on
+    /// disk or a station. Neither can be handed to another device.
+    pub fn plays_locally(self) -> bool {
+        !matches!(self, Self::Provider(_))
+    }
+}
+
 pub fn is_local_id(id: &str) -> bool {
-    id.starts_with(LOCAL_TRACK_PREFIX)
-        || id.starts_with(LOCAL_ALBUM_PREFIX)
-        || id.starts_with(LOCAL_ARTIST_PREFIX)
-        || id.starts_with(LOCAL_PLAYLIST_PREFIX)
+    matches!(IdKind::of(id), IdKind::Local(_))
+}
+
+/// Whether `id` is an internet radio station rather than a song. A station has no length, no
+/// artist and no lyrics, and it plays through the engine of local files whatever the provider.
+pub fn is_station_id(id: &str) -> bool {
+    matches!(IdKind::of(id), IdKind::Station { .. })
+}
+
+/// Whether `id` plays through the engine of local files rather than the provider's.
+pub fn plays_locally(id: &str) -> bool {
+    IdKind::of(id).plays_locally()
 }
 
 pub fn path_from_track_id(id: &str) -> Option<&std::path::Path> {
     id.strip_prefix(LOCAL_TRACK_PREFIX)
         .map(std::path::Path::new)
-}
-
-/// Whether `id` names an internet radio station rather than a song. A station has no length,
-/// no artist and no lyrics to look up.
-pub fn is_station_id(id: &str) -> bool {
-    id.starts_with(STATION_PREFIX)
 }
 
 pub fn distinct_covers(tracks: &[Track], wanted: usize) -> Vec<String> {
@@ -513,10 +559,25 @@ pub trait MusicApi: Send + Sync {
         Ok(None)
     }
 
-    /// The internet radio stations the account can tune in to. Only a provider with the
-    /// `stations` capability lists any.
-    async fn stations(&self) -> Result<Vec<Station>> {
+    /// The internet radio stations the account keeps on its server. Only a provider with the
+    /// `radio_stations` capability lists any.
+    async fn radio_stations(&self) -> Result<Vec<RadioStation>> {
         Ok(Vec::new())
+    }
+
+    /// Adds a station to the account's server, for a provider with `radio_stations`.
+    async fn add_radio_station(&self, _draft: &StationDraft) -> Result<()> {
+        anyhow::bail!("this provider keeps no radio stations")
+    }
+
+    /// Replaces the name, address and website of the station `id` on the account's server.
+    async fn edit_radio_station(&self, _id: &str, _draft: &StationDraft) -> Result<()> {
+        anyhow::bail!("this provider keeps no radio stations")
+    }
+
+    /// Removes the station `id` from the account's server.
+    async fn remove_radio_station(&self, _id: &str) -> Result<()> {
+        anyhow::bail!("this provider keeps no radio stations")
     }
 }
 
@@ -754,6 +815,12 @@ pub enum PlaybackEvent {
     Downloaded {
         id: Option<String>,
     },
+    /// What the live stream `id` says it plays now, such as `Artist - Title`, or `None` once it
+    /// stops naming anything. Only a radio station sends this.
+    Titled {
+        id: Option<String>,
+        title: Option<String>,
+    },
     Ended {
         id: Option<String>,
     },
@@ -802,6 +869,7 @@ impl PlaybackEvent {
             | Self::Seeked { id, .. }
             | Self::Length { id, .. }
             | Self::Downloaded { id }
+            | Self::Titled { id, .. }
             | Self::Ended { id, .. }
             | Self::SteppedBack { id }
             | Self::Unavailable { id, .. }
@@ -836,6 +904,11 @@ pub trait Player: Send + Sync {
     fn within(&self, _collection: Option<&connect::Collection>) {}
     fn play(&self);
     fn pause(&self);
+    /// Drops the track and everything fetched for it, as stopping a radio station does. Play
+    /// does nothing afterwards until another track is loaded.
+    fn stop(&self) {
+        self.pause();
+    }
 
     /// Moves to `position`. While loading, the track starts there instead; while playing, a
     /// `Seeked` event follows once audio from there reaches the output.
@@ -999,9 +1072,10 @@ pub struct Capabilities {
     /// `create_smart_playlist` and `update_smart_playlist`. Off, the rule editor stays
     /// hidden rather than saving nowhere.
     pub smart_playlists: bool,
-    /// The provider lists internet radio stations through `stations`, which play as tracks
-    /// whose ids start with [`STATION_PREFIX`].
-    pub stations: bool,
+    /// The account keeps internet radio stations on its server, listed by `radio_stations` and
+    /// changed through `add_radio_station`, `edit_radio_station` and `remove_radio_station`.
+    /// Stations of Sonora's own play with any provider, so this only says where new ones go.
+    pub radio_stations: bool,
     /// The listener can move tracks within an owned playlist through `reorder_playlist`,
     /// and the provider keeps the new order.
     pub playlist_order: bool,
@@ -1036,8 +1110,8 @@ pub struct Capabilities {
 impl Capabilities {
     /// What a full streaming service offers. Pins of the provider's own are not among them,
     /// since only Spotify and Apple Music keep any. Converting on request is not either, since
-    /// only Subsonic does it. Playlist covers, order, smart playlists and stations are left for
-    /// each provider to turn on.
+    /// only Subsonic does it. Playlist covers, order, smart playlists and radio stations are
+    /// left for each provider to turn on.
     pub const ALL: Self = Self {
         follow_artists: true,
         radio: true,
@@ -1047,7 +1121,7 @@ impl Capabilities {
         transcode: false,
         playlist_covers: false,
         smart_playlists: false,
-        stations: false,
+        radio_stations: false,
         playlist_order: false,
         keeps: true,
         downloads: true,
@@ -1069,7 +1143,7 @@ impl Capabilities {
         transcode: false,
         playlist_covers: false,
         smart_playlists: false,
-        stations: false,
+        radio_stations: false,
         playlist_order: false,
         keeps: false,
         downloads: false,

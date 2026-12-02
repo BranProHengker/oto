@@ -163,7 +163,8 @@ smart-rules-problem-truth = The rule takes a truth value
 smart-rules-problem-compared = The value does not fit the rule
 smart-rules-problem-boolean = A boolean field takes a truth value
 smart-rules-problem-bad-order = The order is asc or desc
-menu-import-playlist = Import playlist or folder…
+menu-import-playlist = Import playlist…
+menu-playlist-from-folder = Playlist from folder…
 menu-import-playlist-link = Import from link…
 playlist-url-placeholder = Paste playlist link (Spotify, YouTube, Apple, Deezer)...
 menu-edit-tags = Edit tags
@@ -1818,13 +1819,55 @@ lrc-studio-saved-toast = Lyrics saved successfully!
 
 
 nav-radio = Radio
-stations-empty = Radio stations added on your server will appear here.
+filter-stations = Filter radio stations
+stations-empty = Add a station by its stream address, or import a playlist of stations.
 stations-not-loaded = Radio stations could not be loaded.
 count-stations =
     { $count ->
         [one] { $count } station
        *[other] { $count } stations
     }
+kind-station = Radio station
+station-create = New station
+station-create-title = New radio station
+station-edit-title = Edit radio station
+station-delete-title = Remove radio station
+station-name = Name
+station-name-placeholder = Station name
+station-name-missing = Give the station a name
+station-address = Stream address
+station-address-placeholder = https://example.com/stream.mp3
+station-address-wrong = Enter an address starting with http:// or https://
+station-homepage = Website
+station-homepage-placeholder = Optional
+station-cover = Logo
+station-cover-placeholder = Picture address, optional
+station-cover-choose = Choose picture
+station-play = Play
+station-website = Open website
+station-copy-address = Copy stream address
+station-edit = Edit
+station-remove = Remove
+stations-import = Import stations
+stations-export = Export stations
+menu-import-stations = Import stations…
+menu-export-stations = Export stations…
+player-previous-station = Previous station
+player-next-station = Next station
+play-stop = Stop
+settings-radio-stations = Radio stations
+settings-radio-stations-detail = Internet radio you tune in to by its stream address. Once you add one, Radio shows in the sidebar
+settings-radio-stations-none = No stations yet
+toast-station-not-saved = The radio station could not be saved
+toast-station-not-removed = The radio station could not be removed
+toast-stations-imported = { $count ->
+    [one] Imported one radio station
+   *[other] Imported { $count } radio stations
+}
+toast-stations-none-found = No radio stations found in this file
+toast-stations-not-imported = The radio stations could not be imported
+toast-stations-exported = Radio stations exported
+toast-stations-not-exported = The radio stations could not be exported
 
 # --- Synced upstream keys ---
 app-dev-badge = dev

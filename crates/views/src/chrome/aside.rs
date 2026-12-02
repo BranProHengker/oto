@@ -18,9 +18,9 @@ use music::{
 };
 use router::{Destination, LibraryTab, Link as _};
 use state::{
-    AppSettings, Lyrics, LyricsPreset, LyricsState, Network, Playback, PlaybackState, Queue,
-    QueuePosition, QueueSections as Sections, QueueSlot as Slot, QueueView, RomanizationScripts,
-    RomanizationStyle, Shelf, SideTab, Sonora, Whence,
+    AppSettings, ListenMode, Lyrics, LyricsPreset, LyricsState, Network, Playback, PlaybackState,
+    Queue, QueuePosition, QueueSections as Sections, QueueSlot as Slot, QueueView,
+    RomanizationScripts, RomanizationStyle, Shelf, SideTab, Sonora, Whence,
 };
 use ui::{
     ActiveTheme as _, Avatar, Button, Card, DraggedPin, Edge, Glowing as _, Initials, Menu,
@@ -792,6 +792,7 @@ impl Aside {
             QueuePosition::Current => theme.primary,
             QueuePosition::Upcoming(_) => theme.foreground,
         };
+        let station = ListenMode::of(Some(&track)).live();
         let pin = track.pin();
         let menu_track = track.clone();
         // A queue entry keeps its uid while it moves, so its nodes stay put for screen readers.
@@ -820,26 +821,30 @@ impl Aside {
         )
         .aria_description(about)
         .cover(track.cover.clone())
-        .bare_meta(
-            div()
-                .flex()
-                .items_center()
-                .gap_1()
-                .min_w_0()
-                .child(
-                    crate::shared::cells::artist_links(
-                        SharedString::from(format!("queue-track-artist-{key}")),
-                        track.artist_refs.clone(),
-                        track.artists.clone(),
-                        theme.muted_foreground,
+        // A row with nothing under its title, as a radio station's is, keeps it centred
+        .when(!track.artists.is_empty() || added.is_some(), |card| {
+            card.bare_meta(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .min_w_0()
+                    .child(
+                        crate::shared::cells::artist_links(
+                            SharedString::from(format!("queue-track-artist-{key}")),
+                            track.artist_refs.clone(),
+                            track.artists.clone(),
+                            theme.muted_foreground,
+                        )
+                        .text_size(theme.text(Text::Small))
+                        .truncate(),
                     )
-                    .text_size(theme.text(Text::Small))
-                    .truncate(),
-                )
-                .when_some(added, |this, added| this.child(adder(added, &theme))),
-        )
+                    .when_some(added, |this, added| this.child(adder(added, &theme))),
+            )
+        })
         .tint(title)
         .when(track.explicit, Card::explicit)
+        .when(station, |card| card.fallback("icons/radio.svg").stops())
         .when(!remote || current, |card| {
             card.play(
                 playing,
@@ -1231,9 +1236,11 @@ impl Aside {
                         .flex()
                         .items_center()
                         .gap_1()
-                        // Only where a station exists to keep the queue going.
+                        // Only where a station exists to keep the queue going, and never under
+                        // an internet radio station, which has no end for it to follow.
                         .when(
-                            Sonora::global(cx).session.read(cx).capabilities().radio,
+                            Sonora::global(cx).session.read(cx).capabilities().radio
+                                && !self.playback.read(cx).listen_mode().live(),
                             |this| {
                                 this.child(
                                     Button::new("toggle-radio")
@@ -5022,15 +5029,21 @@ fn plain_lyrics_fragments(line: &str) -> Vec<String> {
     let mut fragments = Vec::new();
     let mut start = 0;
     let mut spacing = false;
+    let mut before = None;
     let mut previous = None;
     for (index, letter) in line.char_indices() {
         if letter.is_whitespace() {
             spacing = true;
-        } else if spacing || previous.is_some_and(|previous| parts(previous, letter)) {
+        } else if spacing
+            || previous.is_some_and(|previous| {
+                parts(previous, letter) || hyphen_break(before, previous, letter)
+            })
+        {
             fragments.push(line[start..index].to_owned());
             start = index;
             spacing = false;
         }
+        before = previous;
         previous = Some(letter);
     }
     if start < line.len() {
@@ -5114,7 +5127,10 @@ fn lyrics_wrap_rows(
         .iter()
         .enumerate()
         .map(|(index, fragment)| match index.checked_sub(1) {
-            Some(previous) => separable(&fragments[previous], fragment),
+            Some(previous) => {
+                separable(&fragments[previous], fragment)
+                    || hyphen_joins(&fragments[previous], fragment)
+            }
             None => true,
         })
         .collect::<Vec<_>>();
@@ -5191,6 +5207,24 @@ fn separable(left: &str, right: &str) -> bool {
         (Some(left), Some(right)) => parts(left, right),
         _ => false,
     }
+}
+
+/// Whether a row may end between two fragments because `left` ends in a hyphen joining it to
+/// `right`. Letter rise keeps such syllables together, so only wrapping asks this.
+fn hyphen_joins(left: &str, right: &str) -> bool {
+    let mut ending = left.chars().rev();
+    match (ending.next(), right.chars().next()) {
+        (Some(hyphen), Some(after)) => hyphen_break(ending.next(), hyphen, after),
+        _ => false,
+    }
+}
+
+/// Whether a row may end after `hyphen` when it joins two words, as in `La-la-la` or
+/// `twenty-one`. A leading dash or one before a digit stays with what follows.
+fn hyphen_break(before: Option<char>, hyphen: char, after: char) -> bool {
+    matches!(hyphen, '-' | '\u{2010}')
+        && before.is_some_and(char::is_alphanumeric)
+        && after.is_alphabetic()
 }
 
 fn wide(letter: char) -> bool {
