@@ -74,7 +74,9 @@ pub struct Lyrics {
     /// File revision (mtime) of the local lyrics source to enable realtime hot-reload.
     local_revision: Option<u64>,
     code_sheet: Option<ActiveCodeSheet>,
+    code_revision: u64,
     code_task: Option<Task<()>>,
+    code_retry: Option<Task<()>>,
     code_job: Option<(String, CodeDialect, u64)>,
     code_cooldown_until: Option<Instant>,
     code_settings: (bool, CodeDialect, Option<RomanizationScripts>),
@@ -164,7 +166,9 @@ impl Lyrics {
             save: None,
             local_revision: None,
             code_sheet: None,
+            code_revision: 0,
             code_task: None,
+            code_retry: None,
             code_job: None,
             code_cooldown_until: None,
             code_settings,
@@ -220,6 +224,10 @@ impl Lyrics {
         self.code_sheet.as_ref()
     }
 
+    pub fn code_revision(&self) -> u64 {
+        self.code_revision
+    }
+
     pub fn code_rate_limited(&self) -> bool {
         self.code_cooldown_until
             .is_some_and(|until| Instant::now() < until)
@@ -262,10 +270,13 @@ impl Lyrics {
         })
     }
 
+    /// Clears any cached AI rewrites and triggers a fresh generation for the active track.
     pub fn clear_code_cache(&mut self, cx: &mut Context<Self>) {
         let cache = self.store.cache().clone();
         let io = self.io.clone();
-        self.code_sheet = None;
+        self.set_code_sheet(None);
+        self.code_task = None;
+        self.code_retry = None;
         self.code_job = None;
         self.code_task = Some(cx.spawn(async move |this, cx| {
             let _ = io
@@ -279,6 +290,12 @@ impl Lyrics {
                 cx.notify();
             });
         }));
+        cx.notify();
+    }
+
+    /// Re-evaluates Code Mode eligibility when network availability changes.
+    pub fn retry_code_sheet(&mut self, cx: &mut Context<Self>) {
+        self.refresh_code_sheet(cx);
         cx.notify();
     }
 
@@ -351,6 +368,9 @@ impl Lyrics {
         query: &LyricsQuery,
         cx: &mut Context<Self>,
     ) {
+        if self.task.is_some() {
+            return;
+        }
         let Some(local_provider) = self.providers.iter().find(|p| p.name() == LOCAL).cloned()
         else {
             return;
@@ -412,7 +432,10 @@ impl Lyrics {
                     entry.1.hits.extend(found);
                 }
 
-                if let Some(local_idx) = this.hits.iter().position(|hit| hit.source == LOCAL) {
+                if !this.picked
+                    && let Some(local_idx) = this.hits.iter().position(|hit| hit.source == LOCAL)
+                    && (local_idx == 0 || music::is_local_id(&id))
+                {
                     this.chosen = local_idx;
                 } else if this.chosen >= this.hits.len() {
                     this.chosen = 0;
@@ -448,6 +471,11 @@ impl Lyrics {
         } else if self.chosen >= self.hits.len() {
             self.chosen = 0;
         }
+        self.local_revision = self
+            .providers
+            .iter()
+            .find(|p| p.name() == LOCAL)
+            .and_then(|provider| provider.revision(query));
         self.state = state_for(&self.hits, instrumental);
         self.refresh_code_sheet(cx);
         cx.notify();
@@ -559,8 +587,9 @@ impl Lyrics {
         self.settled = false;
         self.revision = self.revision.wrapping_add(1);
         self.state = LyricsState::Idle;
-        self.code_sheet = None;
+        self.set_code_sheet(None);
         self.code_task = None;
+        self.code_retry = None;
         self.code_job = None;
         cx.notify();
     }
@@ -834,6 +863,16 @@ impl Lyrics {
             self.settled = true;
             self.pin(ranked, displayed);
             self.state = state_for(&self.hits, instrumental);
+            if let Some(id) = self.following.clone()
+                && let Some(track) = self.playback.read(cx).shown_track(cx)
+            {
+                let query = self.query(&track, &id, cx);
+                self.local_revision = self
+                    .providers
+                    .iter()
+                    .find(|p| p.name() == LOCAL)
+                    .and_then(|provider| provider.revision(&query));
+            }
         }
         self.refresh_code_sheet(cx);
         cx.notify();
@@ -868,7 +907,26 @@ impl Lyrics {
         if current != self.code_settings {
             self.code_settings = current;
             self.refresh_code_sheet(cx);
+            cx.notify();
         }
+    }
+
+    fn set_code_sheet(&mut self, sheet: Option<ActiveCodeSheet>) {
+        if self.code_sheet != sheet {
+            self.code_sheet = sheet;
+            self.code_revision = self.code_revision.wrapping_add(1);
+        }
+    }
+
+    fn schedule_code_retry(&mut self, cx: &mut Context<Self>) {
+        self.code_retry = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(CODE_AI_COOLDOWN).await;
+            let _ = this.update(cx, |this, cx| {
+                this.code_retry = None;
+                this.refresh_code_sheet(cx);
+                cx.notify();
+            });
+        }));
     }
 
     fn refresh_code_sheet(&mut self, cx: &mut Context<Self>) {
@@ -883,22 +941,25 @@ impl Lyrics {
             )
         };
         if !enabled || self.state != LyricsState::Ready {
-            self.code_sheet = None;
+            self.set_code_sheet(None);
             self.code_task = None;
+            self.code_retry = None;
             self.code_job = None;
             return;
         }
         let (Some(id), Some(hit)) = (self.following.clone(), self.current().cloned()) else {
-            self.code_sheet = None;
+            self.set_code_sheet(None);
             self.code_task = None;
+            self.code_retry = None;
             self.code_job = None;
             return;
         };
 
         let (lines, backing, uses_romanized) = extract_source_lines(&hit.lyrics, scripts);
         if lines.is_empty() {
-            self.code_sheet = None;
+            self.set_code_sheet(None);
             self.code_task = None;
+            self.code_retry = None;
             self.code_job = None;
             return;
         }
@@ -906,12 +967,25 @@ impl Lyrics {
         let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
         let fp = code::fingerprint(&refs);
         let key = self.key(&id, cx);
+        let job = (key.clone(), dialect, fp);
+        let network_offline = crate::Network::offline(cx);
+        let offline_blocked = network_offline && self.ai_config.preset != music::AiPreset::Ollama;
+        let ai_eligible =
+            self.ai_config.is_configured() && !offline_blocked && !self.code_rate_limited();
 
-        if let Some(existing) = &self.code_sheet
-            && existing.track_key == key
-            && existing.dialect == dialect
-            && existing.fingerprint == fp
-            && existing.uses_romanized == uses_romanized
+        let same_sheet = self.code_sheet.as_ref().is_some_and(|existing| {
+            existing.track_key == key
+                && existing.dialect == dialect
+                && existing.fingerprint == fp
+                && existing.uses_romanized == uses_romanized
+        });
+        if same_sheet
+            && (self
+                .code_sheet
+                .as_ref()
+                .is_some_and(|existing| existing.origin == CodeOrigin::Ai)
+                || !ai_eligible
+                || self.code_job.as_ref() == Some(&job))
         {
             return;
         }
@@ -919,20 +993,21 @@ impl Lyrics {
         let (header, footer) = code::starter_pack(&hit.title, &hit.artist, dialect);
         let interlude = code::interlude_line(dialect);
         let header: Arc<[CodeLine]> = Arc::from(header);
-        let heuristic = code::rewrite_heuristic(&refs, &backing, dialect);
-        self.code_sheet = Some(ActiveCodeSheet {
-            track_key: key.clone(),
-            fingerprint: fp,
-            dialect,
-            origin: CodeOrigin::RuleBased,
-            uses_romanized,
-            header: header.clone(),
-            lines: Arc::from(heuristic.lines),
-            interlude: interlude.clone(),
-            footer: footer.clone(),
-        });
+        if !same_sheet {
+            let heuristic = code::rewrite_heuristic(&refs, &backing, dialect);
+            self.set_code_sheet(Some(ActiveCodeSheet {
+                track_key: key.clone(),
+                fingerprint: fp,
+                dialect,
+                origin: CodeOrigin::RuleBased,
+                uses_romanized,
+                header: header.clone(),
+                lines: Arc::from(heuristic.lines),
+                interlude: interlude.clone(),
+                footer: footer.clone(),
+            }));
+        }
 
-        let job = (key.clone(), dialect, fp);
         if self.code_job.as_ref() == Some(&job) {
             return;
         }
@@ -972,7 +1047,7 @@ impl Lyrics {
                 let tokens = code::tokenize_lines(&cached_lines, dialect, &backing);
                 let _ = this.update(cx, |this, cx| {
                     if this.code_job.as_ref() == Some(&job) {
-                        this.code_sheet = Some(ActiveCodeSheet {
+                        this.set_code_sheet(Some(ActiveCodeSheet {
                             track_key: key,
                             fingerprint: fp,
                             dialect,
@@ -982,9 +1057,10 @@ impl Lyrics {
                             lines: Arc::from(tokens),
                             interlude,
                             footer,
-                        });
+                        }));
                         this.code_job = None;
                         this.code_task = None;
+                        this.code_retry = None;
                         cx.notify();
                     }
                 });
@@ -1076,7 +1152,7 @@ impl Lyrics {
                     }
                     let _ = this.update(cx, |this, cx| {
                         if this.code_job.as_ref() == Some(&job) {
-                            this.code_sheet = Some(ActiveCodeSheet {
+                            this.set_code_sheet(Some(ActiveCodeSheet {
                                 track_key: key,
                                 fingerprint: fp,
                                 dialect,
@@ -1086,9 +1162,10 @@ impl Lyrics {
                                 lines: Arc::from(tokens),
                                 interlude,
                                 footer,
-                            });
+                            }));
                             this.code_job = None;
                             this.code_task = None;
+                            this.code_retry = None;
                             cx.notify();
                         }
                     });
@@ -1103,6 +1180,7 @@ impl Lyrics {
                     let _ = this.update(cx, |this, cx| {
                         if limited {
                             this.code_cooldown_until = Some(Instant::now() + CODE_AI_COOLDOWN);
+                            this.schedule_code_retry(cx);
                         }
                         if this.code_job.as_ref() == Some(&job) {
                             this.code_job = None;

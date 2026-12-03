@@ -386,6 +386,14 @@ pub fn init(
             cx,
         )
     });
+    lyrics.update(cx, |_, cx| {
+        cx.observe(&network, |this, _, cx| this.retry_code_sheet(cx))
+            .detach();
+        cx.subscribe(&network, |this, _, _: &Reconnected, cx| {
+            this.retry_code_sheet(cx);
+        })
+        .detach();
+    });
     let cover = cx.new(|cx| Cover::new(session.clone(), playback.clone(), io.clone(), cx));
     let drm = cx.new(|cx| Drm::new(session.clone(), io.clone(), cx));
     let soloist = cx.new(|cx| Soloist::new(session.clone(), io.clone(), cx));

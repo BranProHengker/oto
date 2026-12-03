@@ -237,6 +237,7 @@ pub(crate) struct Aside {
     nudged: Option<std::time::Instant>,
     verse_of: Option<String>,
     verse_take: u64,
+    verse_code_take: u64,
     placing: bool,
     /// The verse the sheet was last put on without a glide, and the offset it was put at. While
     /// that verse is still the one followed, the sheet is put again whenever layout moves the
@@ -365,6 +366,7 @@ impl Aside {
             nudged: None,
             verse_of: None,
             verse_take: 0,
+            verse_code_take: 0,
             placing: false,
             put: None,
             drawn: std::time::Instant::now(),
@@ -1396,6 +1398,7 @@ impl Aside {
         let following = (self.verse_of.as_deref() != lyrics.following())
             .then(|| lyrics.following().map(str::to_owned));
         let take = lyrics.revision();
+        let code_take = lyrics.code_revision();
         let code_sheet = self
             .settings
             .read(cx)
@@ -1452,6 +1455,7 @@ impl Aside {
         if let Some(following) = following {
             self.verse_of = following;
             self.verse_take = take;
+            self.verse_code_take = code_take;
             self.forget_verse();
             self.anchor_verse();
             let scroll = self.verse_bar.read(cx).scroll().clone();
@@ -1460,11 +1464,17 @@ impl Aside {
                 .update(cx, |bar, _| bar.remember_offset(scroll.offset().y));
         } else if self.verse_take != take {
             self.verse_take = take;
+            self.verse_code_take = code_take;
             // Nothing was on screen before, so there is no change to play: the
             // sheet is simply put up.
             self.resolving = self.showed;
             self.forget_verse();
             self.anchor_verse();
+        } else if self.verse_code_take != code_take {
+            self.verse_code_take = code_take;
+            self.put = None;
+            self.placing = self.pinned;
+            self.forget_measurements();
         }
         self.showed = shown;
 
