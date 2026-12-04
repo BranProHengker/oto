@@ -3,6 +3,17 @@
 //! Every provider stamps when something was added or changed, and each spells it a little
 //! differently, so one tolerant reader serves them all rather than one per provider.
 
+/// Parses a partial or full ISO-8601 release date (`YYYY-MM-DD`) into a civil date.
+/// Returns `None` when the month or day is missing or invalid.
+pub fn full_day(value: &str) -> Option<jiff::civil::Date> {
+    let date = value.trim().split(['T', ' ']).next()?;
+    let mut parts = date.split('-');
+    let year: i16 = parts.next()?.parse().ok()?;
+    let month: i8 = parts.next()?.parse().ok()?;
+    let day: i8 = parts.next()?.parse().ok()?;
+    jiff::civil::Date::new(year, month, day).ok()
+}
+
 /// An ISO-8601 stamp as seconds since the epoch. It takes a bare date (`2026-09-15`), a date and
 /// time joined by `T` or a space, fractional seconds, and a `Z`, `+02:00` or `+0000` offset,
 /// which covers what Apple Music, Deezer and Tidal write. A missing month or day reads as the

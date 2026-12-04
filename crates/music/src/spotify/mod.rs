@@ -18,6 +18,7 @@ mod profiles;
 mod radio;
 mod search;
 mod sink;
+mod streams;
 mod wire;
 
 use std::sync::Arc;
@@ -68,6 +69,7 @@ impl SpotifyProvider {
             shape: Shape::Saved,
             authenticated: true,
             capabilities: Capabilities {
+                new_releases: true,
                 collection_radio: &[RadioSeed::Album, RadioSeed::Playlist, RadioSeed::Artist],
                 pins: true,
                 playlist_covers: true,

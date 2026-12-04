@@ -27,6 +27,7 @@ pub fn track(source: ytmusic::Track, index: u32) -> Track {
     Track {
         id: source.video_id,
         name: source.title,
+        subtitle_len: 0,
         playable: source.available,
         artists,
         artist_refs,

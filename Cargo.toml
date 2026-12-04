@@ -51,8 +51,8 @@ fastrand = "2.5"
 futures = "0.3"
 gethostname = "1.1"
 fluent-bundle = "0.16"
-gpui = { git = "https://github.com/sonorahq/gpui", rev = "04e7b4677738fcc2591f9b81ada8a8f3c8bf23fe" }
-gpui_platform = { git = "https://github.com/sonorahq/gpui", rev = "04e7b4677738fcc2591f9b81ada8a8f3c8bf23fe", features = [
+gpui = { git = "https://github.com/sonorahq/gpui", rev = "7975424ce706366d51f3c93e9212fdcb243f9a61" }
+gpui_platform = { git = "https://github.com/sonorahq/gpui", rev = "7975424ce706366d51f3c93e9212fdcb243f9a61", features = [
     "font-kit",
     "wayland",
     "x11",
@@ -63,10 +63,17 @@ x11rb = { version = "0.14", features = ["allow-unsafe-code"] }
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    "Win32_Media_Audio",
+    "Win32_Media_KernelStreaming",
+    "Win32_Media_Multimedia",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
     "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
     "Win32_System_LibraryLoader",
     "Win32_System_Registry",
     "Win32_System_Threading",
+    "Win32_System_Variant",
     "Win32_UI_Controls",
     "Win32_UI_HiDpi",
     "Win32_UI_Shell",
@@ -118,6 +125,7 @@ mpris-server = "0.11"
 notify = "8.2"
 oauth2 = "5.0"
 open = "5.4"
+pinyin = { version = "0.11", default-features = false, features = ["with_tone"] }
 block2 = "0.6"
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = [
@@ -164,9 +172,11 @@ ashpd = { version = "0.13", default-features = false, features = [
 reqwest = { version = "0.13", default-features = false, features = [
     "blocking",
     "form",
+    "http2",
     "json",
     "query",
     "rustls-no-provider",
+    "socks",
 ] }
 qrcodegen = "1"
 raw-window-handle = "0.6"
@@ -208,7 +218,7 @@ tray-icon = { version = "0.26", default-features = false }
 unic-langid = { version = "0.9", features = ["macros"] }
 unicode-bidi = "0.3"
 unicode-segmentation = "1.13"
-ytmusic = { git = "https://github.com/sonorahq/ytmusic-rs", rev = "22ee5d4" }
+ytmusic = { git = "https://github.com/sonorahq/ytmusic-rs", rev = "a7ce546" }
 
 librespot-core = { version = "0.8.0", default-features = false, features = [
     "rustls-tls-native-roots",

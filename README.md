@@ -5,7 +5,7 @@
 <h1>Oto</h1>
 
 <p align="center">
-  A fast, native music streaming client and local player built with Rust and GPUI.
+  A native music streaming client and local player built with Rust and GPUI.
 </p>
 
 [![License](https://img.shields.io/badge/license-GPL--3.0-blue.svg?style=flat-square)](./COPYING)
@@ -39,7 +39,7 @@
   </table>
 
   <details>
-    <summary><b>🎨 Theme Variants Showcase (Click to expand)</b></summary>
+    <summary><b>Theme variants (click to expand)</b></summary>
     <br/>
     <table>
       <tr>
@@ -67,26 +67,25 @@
 </div>
 
 > [!NOTE]
-> **Oto** is an independent fork of [Sonora](https://github.com/sonorahq/sonora) with custom features and fixes built on top of Sonora's engine:
-> - **Automix Crossfade & Volume Boost**: Smooth track crossfading with dynamic DJ bass dip, leading silence trimming, `1.35×` max volume gain headroom, and higher default playback volume.
-> - **Dual Preview Panel (Queue & Lyrics)**: Side-by-side simultaneous Queue and live Lyrics panels in the right sidebar with dynamic ordering and responsive layout.
-> - **Oto Lyrics Motion Presets & Native VSync**: 4 selectable animation presets (`Motion`, `Legacy wave`, `Boring`, `Plain`) synchronized to native display VSync, with continuous wave physics, held-note spring bloom, duet voice alignment (`{agent:v1}`/`{agent:v2}`/`{agent:both}`), and a live singing preview in Settings.
-> - **Furigana Karaoke, Dual-Line LRC & Smart Lookups**: Word-by-word ruby/furigana karaoke sweep, dual-line `.lrc` merging, and compound-title / multi-artist fallback across lyrics providers.
-> - **Live Lyrics Switcher, Export & LRC Studio**: In-panel source switcher, one-click sidecar save/overwrite (`Standard .lrc`, `Enhanced .lrc`, `Native .krc` with backing vocal & duet tag preservation and automatic stale sidecar cleanup), local `.lrc`/path overview on Song Details, and a built-in **LRC Studio** synced lyrics editor.
-> - **Universal Playlist Importer & Subsonic Radio**: Import public playlists (Spotify, YouTube Music, Apple Music, Deezer) into hybrid local/streaming playlists, plus a dedicated **Radio** view for Subsonic/Navidrome internet radio stations.
-> - **Desktop Integration & Discord RPC**: Global `Ctrl + Scroll` volume wheel capture, `Ctrl + Q` quit binding, Linux StatusNotifierItem (SNI) tray support, and provider CDN badges + iTunes/Deezer artwork fallback for Discord Rich Presence.
-
----
+> Oto is a fork of [Sonora](https://github.com/sonorahq/sonora) with additional features and fixes on top of Sonora's engine:
+> - Automix crossfading with dynamic DJ bass dip, leading silence trimming, `1.35×` volume gain headroom, and a higher default playback volume.
+> - Side-by-side Queue and live Lyrics panels in the right sidebar with dynamic ordering and responsive layout.
+> - Four lyrics animation presets (`Motion`, `Legacy wave`, `Boring`, `Plain`) synced to native display VSync, with continuous wave physics, held-note bloom, duet voice alignment (`{agent:v1}`, `{agent:v2}`, `{agent:both}`), proportional auto-scroll for unsynced plain lyrics, and a live preview in Settings.
+> - Code style lyrics mode that turns local and streaming lyrics into syntax-highlighted TypeScript (`.ts`) or Rust (`.rs`) expressions in JetBrains Mono. It uses an offline rule-based formatter by default and supports an optional OpenAI-compatible AI rewriter (Gemini, Groq, OpenRouter, OpenAI, Ollama Local, or a custom endpoint) with SQLite caching, `Typing cursor` or `Lyrics preset` animation, `// comment` backing-vocal lanes, and a live status indicator (`AI`, `AI…`, `Cooldown`, `Offline`).
+> - Word-by-word furigana sweep, dual-line `.lrc` merging, and compound-title or multi-artist fallback across lyrics providers.
+> - In-panel lyrics source switcher, one-click sidecar save and overwrite (`Standard .lrc`, `Enhanced .lrc`, `Native .krc` preserving backing vocals and `v1:`/`v2:` singer tags while cleaning stale sidecars), local `.lrc` inspection in Song Details, and a built-in LRC Studio editor.
+> - Playlist importer for public URLs (Spotify, YouTube Music, Apple Music, Deezer), M3U/M3U8 files, and local music folders including subfolders, alongside Smart Shuffle weighted by genre, artist, album, folder proximity, and duration.
+> - Internet radio view across services with station management, `.pls`/`.m3u` import and export, pinning, and live ICY now-playing titles.
+> - Global `Ctrl + Scroll` volume capture, `Ctrl + Q` quit binding, Linux StatusNotifierItem (SNI) tray integration, and Discord Rich Presence with provider badges and iTunes/Deezer artwork fallback.
 
 ## Features
 
-- **Streaming, Local & Radio**: Apple Music, Spotify, YouTube Music, Deezer, Tidal, Plex, Subsonic/Navidrome (including internet radio), offline local files, and `soloistd` headless playback.
-- **Native GPUI Interface**: GPU-accelerated UI with floating island or classic player bars, adaptive theming, blur/vibrancy, and customizable icon packs & keybinds.
-- **Audio & Scrobbling**: Automix crossfade, gapless playback, loudness normalization, parametric equalizer, and built-in scrobbling (Last.fm, Libre.fm, ListenBrainz, Maloja, teal.fm).
+- Streams from Apple Music, Spotify, YouTube Music, Deezer, Tidal, Plex, Subsonic/Navidrome, internet radio, offline local files (with batch album-artist tag editing), and `soloistd` headless playback.
+- Tracks New Releases from followed artists on Spotify and Apple Music with type filters, records play history across Spotify and YouTube Music, and creates public Navidrome share links from Copy link menus.
+- Uses a GPU-rendered GPUI interface with floating island or classic player bars, adaptive themes, blur/vibrancy, custom icon packs, a blurred full-size cover viewer across song, album, and artist pages, random library sorting, radio station search, and configurable keybinds.
+- Handles automix crossfade, gapless playback, loudness normalization, bit-perfect WASAPI exclusive mode on Windows with sample-rate matching, a parametric equalizer, and scrobbling to Last.fm, Libre.fm, ListenBrainz, Maloja, and teal.fm (with MusicBrainz ID support and a persistent SQLite retry backlog).
 
----
-
-## Keyboard Shortcuts
+## Keyboard shortcuts
 
 | Shortcut | Action |
 | :--- | :--- |
@@ -95,6 +94,7 @@
 | <kbd>Ctrl</kbd> + <kbd>l</kbd> | Toggle Repeat / Loop |
 | <kbd>q</kbd> | Toggle Queue panel |
 | <kbd>f</kbd> | Toggle Fullscreen Lyrics & Karaoke view |
+| <kbd>Shift</kbd> + <kbd>Enter</kbd> | Queue selected track in Search or Quick Search |
 | <kbd>Shift</kbd> + <kbd>→</kbd> / <kbd>←</kbd> | Seek forward / backward by 5 seconds |
 | <kbd>Ctrl</kbd> + <kbd>→</kbd> / <kbd>←</kbd> | Next / Previous track |
 | <kbd>Ctrl</kbd> + <kbd>↑</kbd> / <kbd>↓</kbd> | Volume Up / Down (works anywhere) |
@@ -105,11 +105,9 @@
 | <kbd>Ctrl</kbd> + <kbd>q</kbd> | Quit application completely |
 | <kbd>Escape</kbd> | Exit Fullscreen / Close modal dialog |
 
----
+## CLI control
 
-## CLI Control
-
-Oto can be controlled directly from scripts, keybinds, or terminal:
+Oto can be controlled from scripts, keybinds, or the terminal:
 
 ```sh
 # Playback
@@ -124,8 +122,6 @@ oto volume 75                  # Set volume percentage
 oto current                    # Output current track & state as JSON
 oto watch                      # Stream playback state changes live
 ```
-
----
 
 ## Installation
 
@@ -158,9 +154,9 @@ Download the `.deb` package from [Releases](https://github.com/BranProHengker/ot
 sudo dpkg -i oto_*_amd64.deb
 ```
 
-#### Standalone Binary
+#### Standalone binary
 
-Download the prebuilt executable (`oto-*-unknown-linux-gnu`) from [Releases](https://github.com/BranProHengker/oto/releases/latest) and place it into your path:
+Download the prebuilt executable (`oto-*-unknown-linux-gnu`) from [Releases](https://github.com/BranProHengker/oto/releases/latest) and place it in your path:
 
 ```sh
 chmod +x oto-*-unknown-linux-gnu
@@ -179,7 +175,7 @@ Download the `windows-msvc.exe` binary for your architecture from [Releases](htt
 
 ### macOS
 
-Download the disk image (`.dmg`) from [Releases](https://github.com/BranProHengker/oto/releases/latest), open it, and drag **Oto** to your **Applications** folder.
+Download the `.dmg` image from [Releases](https://github.com/BranProHengker/oto/releases/latest), open it, and drag Oto to your Applications folder.
 
 If macOS blocks the app on first launch:
 
@@ -187,18 +183,16 @@ If macOS blocks the app on first launch:
 xattr -dr com.apple.quarantine /Applications/Oto.app
 ```
 
----
-
-## Building from Source
+## Building from source
 
 ### Prerequisites
 
-- **Rust toolchain** (nightly/stable with Edition 2024 support)
-- **C/C++ compiler** (for Widevine CDM parsing & system bindings)
-- **Mold linker** (recommended on Linux for ultra-fast link times)
+- Rust toolchain (Edition 2024 support)
+- C/C++ compiler (for Widevine CDM parsing and system bindings)
+- Mold linker (recommended on Linux for faster linking)
 - Sound server headers (`pipewire-alsa` or `pulseaudio-alsa`)
 
-### Build & Run
+### Build & run
 
 ```sh
 # Clone this repository
@@ -212,20 +206,16 @@ cargo run --locked --package sonora --bin oto
 cargo build --release --locked --package sonora --bin oto
 ```
 
-The resulting binary will be at `target/release/oto` (or `target/debug/oto`).
+The built binary is written to `target/release/oto` (or `target/debug/oto`).
 
----
+## Credits and upstream
 
-## Credits & Upstream
+Oto builds on these open-source projects:
 
-Oto builds upon incredible open-source foundations:
-
-- [Sonora](https://github.com/sonorahq/sonora) — The original native streaming music player.
-- [Zed](https://github.com/zed-industries/zed) — Creators of [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui), the blazing fast GPU rendering framework.
-- [librespot](https://github.com/librespot-org/librespot) — Spotify playback & metadata integration.
-- [ytmusic-rs](https://github.com/sonorahq/ytmusic-rs) — YouTube Music API implementation.
-
----
+- [Sonora](https://github.com/sonorahq/sonora): the original native streaming music player.
+- [Zed](https://github.com/zed-industries/zed): creators of [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui), the GPU rendering framework.
+- [librespot](https://github.com/librespot-org/librespot): Spotify playback and metadata integration.
+- [ytmusic-rs](https://github.com/sonorahq/ytmusic-rs): YouTube Music API implementation.
 
 ## License
 

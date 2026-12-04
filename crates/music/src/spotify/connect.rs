@@ -1826,7 +1826,7 @@ fn shared(now: &Snapshot) -> Option<&Collection> {
 }
 
 /// The uri Spotify knows a collection by.
-fn collection_uri(collection: &Collection, username: &str) -> String {
+pub(crate) fn collection_uri(collection: &Collection, username: &str) -> String {
     match collection {
         Collection::Album(id) => format!("spotify:album:{id}"),
         Collection::Playlist(id) => format!("spotify:playlist:{id}"),
@@ -2068,6 +2068,7 @@ fn track_id(uri: &str) -> Option<String> {
 fn listed(tracks: &[ProvidedTrack], limit: usize) -> Vec<QueuedTrack> {
     let listed = tracks
         .iter()
+        .filter(|track| !is_hidden(track))
         .filter_map(listed_track)
         .take(limit)
         .collect::<Vec<_>>();
@@ -2105,6 +2106,15 @@ fn is_queued(track: &ProvidedTrack) -> bool {
             .metadata
             .get("is_queued")
             .is_some_and(|value| value == "true")
+}
+
+/// Whether Spotify keeps the row out of sight, as it does with the next round of a context
+/// that it lists after the delimiter even with repeat off.
+fn is_hidden(track: &ProvidedTrack) -> bool {
+    track
+        .metadata
+        .get("hidden")
+        .is_some_and(|value| value == "true")
 }
 
 /// How many tracks a queue holds and the first of them, each as where it comes from, the start

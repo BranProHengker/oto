@@ -28,7 +28,7 @@ use crate::tidal::client::TidalClient;
 use crate::tidal::lock;
 use crate::tidal::manifest::Manifest;
 use crate::vault::{Recording, Shelf};
-use crate::{Encoding, PlaybackConfig, PlaybackEvents, PlaybackFactory, Player, Quality};
+use crate::{Ask, Encoding, PlaybackConfig, PlaybackEvents, PlaybackFactory, Player, Quality};
 
 /// How long one part keeps being asked for, with the wait between asks doubling from
 /// `FIRST_WAIT` up to `LONGEST_WAIT`. A track is a hundred or so requests, so one that fails
@@ -141,6 +141,8 @@ struct Reach {
     /// The file's url, or the init segment's url and then the media segments'.
     urls: Vec<String>,
     codec: String,
+    /// The level the main download was asked for at, which a seek's download is asked for at too.
+    quality: Quality,
     /// The download the last seek past the main one started. It is only replaced once a
     /// decoder over the next one has opened, so the decoder still playing never loses it.
     ahead: Mutex<Option<Ahead>>,
@@ -240,8 +242,6 @@ struct Tidal {
     /// The http client the track's bytes come through, which gives up on a stalled request
     /// sooner than the api client does.
     media: reqwest::Client,
-    /// The level every track is asked for at.
-    quality: Quality,
     /// Where played tracks are kept, so playing one again asks Tidal for nothing.
     shelf: Option<Shelf>,
 }
@@ -578,7 +578,6 @@ impl PlaybackFactory for Factory {
             Tidal {
                 client: self.client.clone(),
                 media: self.media.clone(),
-                quality: config.quality,
                 shelf: config.vault.as_ref().map(|vault| vault.shelf("tidal")),
             },
             config,
@@ -589,8 +588,8 @@ impl PlaybackFactory for Factory {
 impl Tidal {
     /// The track from the vault, when it was kept at the level asked for. A segmented track
     /// gets back the timeline it was kept with, so a seek splices exactly as it did then.
-    async fn recall(&self, id: &str) -> Option<Loaded> {
-        let kept = self.shelf.as_ref()?.find(id, self.quality.id()).await?;
+    async fn recall(&self, id: &str, quality: Quality) -> Option<Loaded> {
+        let kept = self.shelf.as_ref()?.find(id, quality.id()).await?;
         let facts = serde_json::from_slice::<Facts>(&kept.facts)
             .inspect_err(|error| {
                 log::warn!("playback: the kept facts of {id} do not read: {error}")
@@ -632,13 +631,14 @@ impl Tidal {
     fn record<S: stream::Source>(
         &self,
         id: &str,
+        quality: Quality,
         source: S,
         facts: impl FnOnce() -> Option<Facts> + Send + 'static,
     ) -> Recording<S> {
         match &self.shelf {
             Some(shelf) => shelf.keep(
                 id,
-                self.quality.id(),
+                quality.id(),
                 move || facts().and_then(|facts| serde_json::to_vec(&facts).ok()),
                 source,
             ),
@@ -647,12 +647,12 @@ impl Tidal {
     }
 
     /// What a download of `id` needs to ask Tidal for fresh urls in `codec`.
-    fn renewal(&self, id: &str, codec: &str) -> Renewal {
+    fn renewal(&self, id: &str, quality: Quality, codec: &str) -> Renewal {
         Renewal {
             client: self.client.clone(),
             id: id.to_owned(),
             codec: codec.to_owned(),
-            quality: self.quality,
+            quality,
             left: RENEWALS,
         }
     }
@@ -660,14 +660,20 @@ impl Tidal {
     /// Starts the download a manifest describes and waits for the preroll. `facts` is what
     /// Tidal said about the track, kept beside it if it is kept. The track comes back without
     /// its length or loudness, which the caller has.
-    async fn arrive(&self, id: &str, manifest: Manifest, facts: Facts) -> Result<Loaded> {
+    async fn arrive(
+        &self,
+        id: &str,
+        quality: Quality,
+        manifest: Manifest,
+        facts: Facts,
+    ) -> Result<Loaded> {
         let codec = manifest.codec().to_owned();
-        let renewal = self.renewal(id, &codec);
+        let renewal = self.renewal(id, quality, &codec);
         let (stream, timeline, urls) = match manifest {
             Manifest::File { url, .. } => {
                 let file = Resuming::open(self.media.clone(), url.clone(), renewal).await?;
                 let total = file.total;
-                let file = self.record(id, file, move || Some(facts));
+                let file = self.record(id, quality, file, move || Some(facts));
                 (Stream::pulling(file, total, Long), None, vec![url])
             }
             Manifest::Segments {
@@ -693,7 +699,7 @@ impl Tidal {
                 // The parts also end when nothing holds the timeline any more, so a track is
                 // only whole when every part has a place in it.
                 let held = Arc::downgrade(&timeline);
-                let parts = self.record(id, parts, move || {
+                let parts = self.record(id, quality, parts, move || {
                     let timeline = held.upgrade()?;
                     let timeline = lock(&timeline);
                     (timeline.offsets.len() == timeline.starts.len() + 1).then(|| Facts {
@@ -716,6 +722,7 @@ impl Tidal {
                 runtime: tokio::runtime::Handle::current(),
                 urls,
                 codec,
+                quality,
                 ahead: Mutex::new(None),
             })),
             duration: None,
@@ -791,7 +798,7 @@ impl Tidal {
             next: 0,
             sent: 0,
             timeline: Arc::downgrade(&timeline),
-            renewal: self.renewal(id, &reach.codec),
+            renewal: self.renewal(id, reach.quality, &reach.codec),
         };
         let stream = {
             let _entered = reach.runtime.enter();
@@ -927,7 +934,7 @@ impl Tidal {
             self.media.clone(),
             reach.urls.first()?.clone(),
             from,
-            self.renewal(id, &reach.codec),
+            self.renewal(id, reach.quality, &reach.codec),
         );
         let stream = {
             let _entered = reach.runtime.enter();
@@ -971,11 +978,11 @@ impl Fetch for Tidal {
 
     /// Asks for the chosen quality, or the best below it the account may play, and starts the
     /// download, waiting only for the preroll, and for that no longer than `PRIMING`.
-    async fn load(&self, id: &str) -> Result<Loaded> {
-        if let Some(loaded) = self.recall(id).await {
+    async fn load(&self, id: &str, ask: Ask) -> Result<Loaded> {
+        if let Some(loaded) = self.recall(id, ask.quality).await {
             return Ok(loaded);
         }
-        let playback = self.client.playback(id, self.quality).await?;
+        let playback = self.client.playback(id, ask.quality).await?;
         log::info!(
             "tidal: {id} streams as {} {}",
             playback.quality,
@@ -991,7 +998,7 @@ impl Fetch for Tidal {
             starts_ns: Vec::new(),
             offsets: Vec::new(),
         };
-        let arriving = self.arrive(id, playback.manifest, facts);
+        let arriving = self.arrive(id, ask.quality, playback.manifest, facts);
         let loaded = tokio::time::timeout(PRIMING, arriving)
             .await
             .context("the tidal track did not start arriving in time")??;

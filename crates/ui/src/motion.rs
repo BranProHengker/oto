@@ -73,6 +73,9 @@ impl Springs {
     /// fullscreen player or sliding aside for a panel.
     pub const FLIGHT: SpringConfig = spring(0.42, 0.);
 
+    /// A toolbar control growing into its place or folding away without bouncing.
+    pub const UNFOLD: SpringConfig = spring(0.5, 0.2);
+
     /// Moves artwork between the player bar and fullscreen without a bounce.
     pub const ARTWORK_FLIGHT: SpringConfig = spring(0.32, 0.);
 

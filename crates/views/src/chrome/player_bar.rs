@@ -62,9 +62,10 @@ const ISLAND_CLEAR: f32 = 1.5;
 const ISLAND_MIDDLE: f32 = 1.3;
 /// The widest the island grows, so it stays a pill on a wide sheet rather than a bar.
 const ISLAND_MAX: f32 = 800.;
-/// How far below the cover the middle of the island's seek line stands, and as far again the
-/// island's content runs on below it, in pads.
-const LINE_DROP: f32 = 0.5;
+/// How far below what stands over it the middle of the slim seek line stands, and as far again
+/// the row's content runs on below it, in pads. The line's hit area reaches no higher, so it
+/// never covers the artist link over it.
+pub(crate) const LINE_DROP: f32 = 0.5;
 /// The space inside the island above its content and below it, in pads.
 const ISLAND_INSET: f32 = 1.;
 /// How tall the seek bar's hit area stands, in pads, as `ui::Scrubber` lays it out. Its line
@@ -675,9 +676,20 @@ impl PlayerBar {
             },
         )
         // Glass over the page needs an edge, while an opaque bar is chrome that the sheet's own
-        // edge already parts from the page.
+        // edge already parts from the page. The line is a child drawn before the bar's content
+        // rather than a border, since gpui paints a border over children and it would cut through
+        // the volume bubble that rises past the top of a compact bar. It takes no room, so the
+        // bar's content sits where it does on an opaque bar.
         .when(transparent && !island, |this| {
-            this.border_t_1().border_color(theme.border)
+            this.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(1.))
+                    .bg(theme.border),
+            )
         })
         .when(island, |this| {
             this.when_else(
@@ -992,11 +1004,11 @@ impl Render for PlayerBar {
                                             .min_w_0(),
                                         ),
                                 )
-                                // The seek bar's hit area stands taller than its line, which sits
-                                // in the middle of it. The row overlaps the cover's row and the
-                                // pill's inset by as much on either side, so in the flow it takes
-                                // only `LINE_DROP` above the line's middle and as much below.
-                                .child(div().flex_none().w_full().my(-overlap).child(seek)),
+                                // The seek bar's hit area reaches only `LINE_DROP` above the
+                                // line's middle but further below it, where it overlaps the
+                                // pill's inset, so in the flow it takes `LINE_DROP` on either side
+                                // of the line's middle.
+                                .child(div().flex_none().w_full().mb(-overlap).child(seek)),
                         )
                         .child(
                             div()

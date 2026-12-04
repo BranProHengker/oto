@@ -1,7 +1,7 @@
 use gpui::accesskit::Role;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Axis, Context, Div, ElementId, Entity, EntityId, Pixels, Point, ScrollHandle,
+    AnyElement, App, Axis, Context, Div, ElementId, Entity, EntityId, Pixels, ScrollHandle,
     ScrollWheelEvent, SharedString, Stateful, WeakEntity, Window, div, point, px,
 };
 use std::rc::Rc;
@@ -520,15 +520,9 @@ impl Rail {
         self.glide.sync(&self.scroll);
     }
 
-    /// Puts the rail back at its first card at once, for when it starts showing other cards.
-    pub(crate) fn rewind(&self) {
-        self.glide.jump(&self.scroll, Point::default());
-    }
-
     /// The rail under its heading: the title with paging arrows beside it while the cards
-    /// overflow, the kind pills when the rail has kinds to narrow by, and the cards in a
-    /// sideways scroller. `notify` repaints the page holding the rail, which the arrows
-    /// need to refresh themselves.
+    /// overflow, and the cards in a sideways scroller. `notify` repaints the page holding the rail,
+    /// which the arrows need to refresh themselves.
     pub(crate) fn render(
         &self,
         spec: RailSpec,
@@ -544,7 +538,6 @@ impl Rail {
             count,
             tile,
             columns,
-            tabs,
         } = spec;
         let tall = Card::tile_height(tile, window, cx);
         let inset = cx.theme().metrics.inset;
@@ -575,7 +568,6 @@ impl Rail {
                     ))
                     .children(arrows),
             )
-            .children(tabs.map(|tabs| div().px(inset).child(tabs)))
             .child(Hold::new(
                 (tag, place),
                 Axis::Horizontal,
@@ -656,7 +648,7 @@ impl Rail {
 
 /// What a rail draws: its heading and the cards behind it. `tile` is how wide one card
 /// stands and `columns` how many fit across, which is what decides whether the paging
-/// arrows show. `tabs` is the tab row, drawn between the heading and the cards.
+/// arrows show.
 pub(crate) struct RailSpec {
     pub tag: &'static str,
     pub place: usize,
@@ -664,7 +656,6 @@ pub(crate) struct RailSpec {
     pub count: usize,
     pub tile: Pixels,
     pub columns: usize,
-    pub tabs: Option<AnyElement>,
 }
 
 /// The paging arrows of a rail head, which is what tells a crowded rail from a short one.

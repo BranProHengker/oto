@@ -316,6 +316,7 @@ impl Covers {
         Track {
             id: Some(item.id.clone()),
             name: item.name.clone().unwrap_or_default(),
+            subtitle_len: 0,
             playable: true,
             artists,
             artist_refs,

@@ -130,9 +130,12 @@ pub fn track(wrapper: &Value) -> Option<Track> {
     }
     let id = value.get("id").and_then(id)?;
     let title = text(value, "title")?;
-    let name = match text(value, "version") {
-        Some(version) if !title.contains(version) => format!("{title} ({version})"),
-        _ => title.to_owned(),
+    let (name, subtitle) = match text(value, "version") {
+        Some(version) if !title.contains(version) => {
+            (format!("{title} ({version})"), format!("({version})"))
+        }
+        Some(version) => (title.to_owned(), format!("({version})")),
+        None => (title.to_owned(), String::new()),
     };
     let (artists, artist_refs) = artists_of(value);
     let album = value.get("album").unwrap_or(&Value::Null);
@@ -146,7 +149,7 @@ pub fn track(wrapper: &Value) -> Option<Track> {
             .and_then(Value::as_bool)
             .unwrap_or(true)
         && !atmos_only(value);
-    Some(Track {
+    let mut track = Track {
         id: Some(id),
         name,
         playable,
@@ -172,7 +175,10 @@ pub fn track(wrapper: &Value) -> Option<Track> {
         languages: Vec::new(),
         credits: Vec::new(),
         format: None,
-    })
+        ..Track::default()
+    };
+    track.mark_subtitle(&subtitle);
+    Some(track)
 }
 
 pub fn track_list(page: &Value) -> Vec<Track> {

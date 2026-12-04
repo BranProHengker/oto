@@ -452,6 +452,7 @@ mod tests {
             Track {
                 id: Some(id.to_owned()),
                 name: format!("{}:{id}", self.label),
+                subtitle_len: 0,
                 playable: true,
                 artists: "Artist".to_owned(),
                 artist_refs: vec![ArtistRef {
@@ -507,6 +508,7 @@ mod tests {
                     owner: String::new(),
                     owner_id: String::new(),
                     owned: false,
+                    read_only: false,
                     collaborative: false,
                     blend: false,
                     public: false,

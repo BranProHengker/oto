@@ -23,6 +23,7 @@ number-group = { "," }
 
 # navigation
 nav-history = Recents
+nav-releases = New Releases
 nav-home = Home
 nav-search = Search
 nav-library = Your Library
@@ -103,6 +104,7 @@ column-artist = Artist
 column-album = Album
 column-date-added = Date added
 column-date-liked = Date liked
+column-random = Random
 column-added-by = Added by
 column-modified = Modified
 column-length = Length
@@ -519,9 +521,10 @@ artist-filter-singles = Singles
 artist-filter-eps = EPs
 artist-appears-on = Appears on
 album-also-like = You might also like
+album-more-by = More by { $artist }
+album-similar-artists = Similar artists
 album-disc = Disc { $number }
 album-tab-albums = Albums
-album-tab-artists = Artists
 album-label = ℗ { $label }
 
 # user profile page
@@ -577,6 +580,7 @@ search-results = Results
 search-songs = Songs
 search-artists = Artists
 search-albums-playlists = Albums & playlists
+search-songs-stations = Songs & radio stations
 search-tag = { $kind } ·
 search-saved =
     { $count ->
@@ -642,6 +646,11 @@ count-songs =
     { $count ->
         [one] { $count } song
        *[other] { $count } songs
+    }
+count-releases =
+    { $count ->
+        [one] { $count } release
+       *[other] { $count } releases
     }
 count-tracks =
     { $count ->
@@ -1666,6 +1675,7 @@ toast-settings-broken = Fix line { $name } of settings.json to save changes
 toast-tray-unavailable = There is no system tray to put the icon in
 toast-undo = Undo
 toast-link-copied = Link copied
+toast-share-failed = The server could not make a share link
 toast-link-sign-in = Sign in to { $name } to open this link
 toast-keybind-taken = { $name } no longer has that shortcut
 toast-link-unreadable = That link does not lead anywhere Sonora can open
@@ -2021,3 +2031,21 @@ update-managed = Your package manager keeps this build up to date
 window-maximize = Maximize
 window-restore = Restore
 menu-song-radio = Start song radio
+
+# New releases
+releases-eyebrow = From artists you follow
+releases-checking = Checking { $done } of { $total } artists
+releases-filters = Release types
+releases-filter-albums = Albums
+releases-filter-singles = Singles and EPs
+releases-filter-compilations = Compilations
+releases-filter-appears-on = Appears on
+releases-empty = No releases from the artists you follow in this period.
+releases-no-artists = Follow artists to see their new releases here.
+releases-filtered = No releases of these types.
+releases-not-loaded = New releases could not be loaded.
+releases-load-more = Load more
+releases-unsupported = This service doesn't support New Releases yet.
+releases-guest = New Releases is unavailable in guest mode. Without a signed-in account, Sonora can't see which artists you follow.
+releases-offline = Reconnect to finish loading new releases.
+releases-incomplete = Some artists' releases could not be loaded.

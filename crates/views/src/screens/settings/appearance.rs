@@ -13,7 +13,7 @@ use ui::{
 
 use super::rows::{Announced as _, chip, chips, grid, outward, segmented};
 use super::{Group, SettingsView, Slot, TYPEFACES};
-use crate::shared::nav::{any_stations, entry_shown, set_entry_shown};
+use crate::shared::nav::{any_stations, entry_offered, entry_shown, set_entry_shown};
 use crate::shared::popups::matches_query;
 
 /// The website's gallery of themes people made, whose install buttons hand a theme to Sonora.
@@ -538,7 +538,7 @@ impl SettingsView {
         let stations = any_stations(cx);
         let entries = NavEntry::ALL
             .into_iter()
-            .filter(|entry| stations || *entry != NavEntry::Radio);
+            .filter(|entry| (stations || *entry != NavEntry::Radio) && entry_offered(*entry, cx));
         let picker = Picker::new(ENTRIES, &self.popovers, t!("settings-entries-pick"))
             .width(Picker::REGULAR)
             .sticky()

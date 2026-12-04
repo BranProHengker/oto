@@ -10,12 +10,13 @@ use librespot_protocol::playlist4_external::SelectedListContent as RootList;
 use protobuf::Message as _;
 
 use crate::spotify::{
-    albums, artists, collection, collection2, pathfinder, playlists, profiles, radio, search, wire,
+    albums, artists, collection, collection2, pathfinder, playlists, profiles, radio, search,
+    streams, wire,
 };
 use crate::{
     Album, AlbumCatalogue, AlbumDetail, Artist, ArtistCatalogue, ArtistProfile, CoverSize, Genre,
     GenreDetail, GenreItem, GenreSection, HomeFeed, Playlist, PlaylistDetail, RadioSeed,
-    SUGGESTIONS, SavedArtist, Track, UserDetail, UserProfile,
+    SUGGESTIONS, SavedArtist, Stream, Track, UserDetail, UserProfile,
 };
 
 const MADE_FOR_YOU: &str = "0JQ5DAt0tbjZptfcdMSKl3";
@@ -44,6 +45,10 @@ impl MusicApi for LibrespotClient {
 
     fn connect(&self) -> Option<Arc<Connect>> {
         Some(self.connect.clone())
+    }
+
+    async fn streamed(&self, stream: Stream) -> Result<()> {
+        streams::report(&self.session, stream).await
     }
 
     fn cover_at(&self, cover: &str, size: CoverSize) -> Option<String> {
@@ -77,6 +82,15 @@ impl MusicApi for LibrespotClient {
 
     async fn artist_catalogue(&self, artist_id: &str, known: &[Track]) -> Result<ArtistCatalogue> {
         artists::catalogue(&self.session, artist_id, known.to_vec()).await
+    }
+
+    async fn releases_since(
+        &self,
+        artist_ids: &[String],
+        since: jiff::civil::Date,
+        appearances: bool,
+    ) -> Result<Vec<Result<(ArtistCatalogue, bool)>>> {
+        artists::releases_since(&self.session, artist_ids, since, appearances).await
     }
 
     async fn artist_tracks(&self, artist_id: &str) -> Result<Vec<Track>> {

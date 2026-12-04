@@ -53,6 +53,7 @@ impl SubsonicProvider {
             .context("cannot reach the subsonic server")?;
         let covers = client.takes_playlist_covers().await;
         let smart = client.takes_smart_playlists().await;
+        let shares = client.takes_shares().await;
         auth::store(&auth::Credentials {
             server,
             username,
@@ -75,6 +76,7 @@ impl SubsonicProvider {
                 playlist_order: true,
                 plain_downloads: true,
                 radio_stations: true,
+                server_shares: shares,
                 ..Capabilities::ALL
             },
         })
@@ -105,6 +107,7 @@ impl SubsonicProvider {
                     transcode: true,
                     playlist_covers: client.takes_playlist_covers().await,
                     smart_playlists: client.takes_smart_playlists().await,
+                    server_shares: client.takes_shares().await,
                     playlist_order: true,
                     plain_downloads: true,
                     radio_stations: true,

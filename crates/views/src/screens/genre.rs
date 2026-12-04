@@ -8,7 +8,7 @@ use i18n::t;
 use state::{AppSettings, GenreDetails, Playback, Sonora};
 use ui::{ActiveTheme as _, Mode, Popovers, Scrollbar, Scroller, Skeleton, Text, vacant};
 
-use crate::chrome::{Chrome, Toolbar, Tooled, tools};
+use crate::chrome::{Chrome, Tool, Toolbar, Tooled, tools};
 use crate::shared::cells;
 use crate::shared::shelves::Shelves;
 use crate::shared::trouble;
@@ -80,7 +80,7 @@ impl Tooled for GenreView {
         self.toolbar.clone()
     }
 
-    fn tools(&self, _cx: &App) -> Vec<AnyElement> {
+    fn tools(&self, _cx: &App) -> Vec<Tool> {
         let viewed = self.me.clone();
 
         vec![tools::views(&self.popovers, self.mode, move |mode, cx| {
@@ -160,7 +160,7 @@ impl Render for GenreView {
                     .bottom_inset(crate::chrome::Chrome::track_bottom(cx))
                     .top_inset(crate::chrome::Chrome::sheet_corners(cx).top_right)
                     .py(pad)
-                    .px(pad + crate::chrome::Chrome::margin(window, cx))
+                    .map(|page| crate::chrome::Chrome::sides(pad, window, cx).pad(page))
                     .child(
                         div()
                             .flex()

@@ -9,9 +9,9 @@ use gpui::{App, AppContext as _, Context, Entity, EventEmitter, SharedString, Ta
 use music::connect::{self, Command, Repeat};
 use music::vault::Vault;
 use music::{
-    Analyzer, Capabilities, Contributor, Meter, MusicApi, PlaybackConfig,
+    Analyzer, Ask, Capabilities, Contributor, Meter, MusicApi, PlaybackConfig,
     PlaybackEvent as BackendEvent, PlaybackEvents, PlaybackFactory, Player, Quality, RadioSeed,
-    Spectrum, Track, TrackSignal, Transcode,
+    Spectrum, Track, TrackSignal, Transcode, Tuning,
 };
 use ui::{Pin, PinKind};
 
@@ -2086,6 +2086,18 @@ impl Playback {
         self.radio
     }
 
+    /// Whether similar tracks may follow the queue. Repeating the whole queue rules them out, since
+    /// the queue would never loop back to its start with suggestions after it.
+    pub fn suggestions_allowed(&self) -> bool {
+        self.repeat != Repeat::All
+    }
+
+    /// Whether similar tracks follow the queue right now, which takes radio on and a repeat that
+    /// allows them.
+    pub fn suggesting(&self) -> bool {
+        self.radio && self.suggestions_allowed()
+    }
+
     pub fn toggle_radio(&mut self, cx: &mut Context<Self>) {
         self.radio = !self.radio;
         let radio = self.radio;
@@ -2196,6 +2208,9 @@ impl Playback {
         if !self.radio {
             return;
         }
+        if !self.suggestions_allowed() {
+            return self.forget_similar(cx);
+        }
         let held = self.queue.read(cx).similar().count();
         if held > 0 && self.queue.read(cx).upcoming().len() >= RADIO_LOOKAHEAD {
             return;
@@ -2228,7 +2243,7 @@ impl Playback {
                 anyhow::Ok(tracks)
             },
             move |this, loaded, cx| match loaded {
-                Ok(_) if !this.radio => {}
+                Ok(_) if !this.suggesting() => {}
                 Ok(tracks) => this.queue.update(cx, |queue, cx| match held {
                     0 => queue.suggest(tracks, origin, cx),
                     _ => queue.extend_similar(tracks, origin, cx),
@@ -2237,7 +2252,7 @@ impl Playback {
                     this.seeded = None;
                     log::warn!("playback: cannot load similar tracks: {error:#}");
                     crate::noted(&error, cx);
-                    if asked && this.radio {
+                    if asked && this.suggesting() {
                         Toasts::about(Outcome::Failed, "toast-similar-failed", title, cx);
                     }
                 }
@@ -2265,6 +2280,7 @@ impl Playback {
         self.unline();
         self.settings
             .update(cx, |settings, cx| settings.set_repeat(repeat, cx));
+        self.suggest_similar(false, cx);
         cx.notify();
     }
 
@@ -3376,7 +3392,7 @@ impl Playback {
         self.gapless = on;
         self.settings
             .update(cx, |settings, cx| settings.set_gapless(on, cx));
-        self.restart_engine(cx);
+        self.retune(false, cx);
     }
 
     pub fn crossfade(&self) -> u32 {
@@ -3399,8 +3415,8 @@ impl Playback {
         }
     }
 
-    /// Changes how a converting server is asked to send tracks. The streaming engine restarts,
-    /// so the current track reloads in the new format where it was.
+    /// Changes how a converting server is asked to send tracks. The current track reloads in the
+    /// new format where it was.
     pub fn set_transcode(&mut self, transcode: Transcode, cx: &mut Context<Self>) {
         if self.transcode == transcode {
             return;
@@ -3408,11 +3424,11 @@ impl Playback {
         self.transcode = transcode;
         self.settings
             .update(cx, |settings, cx| settings.set_transcode(transcode, cx));
-        self.restart_engine(cx);
+        self.retune(true, cx);
     }
 
-    /// Changes the stream level asked of a streaming service. The streaming engine restarts, so
-    /// the current track reloads at the new level where it was.
+    /// Changes the stream level asked of a streaming service. The current track reloads at the
+    /// new level where it was.
     pub fn set_quality(&mut self, quality: Quality, cx: &mut Context<Self>) {
         if self.quality == quality {
             return;
@@ -3420,7 +3436,7 @@ impl Playback {
         self.quality = quality;
         self.settings
             .update(cx, |settings, cx| settings.set_quality(quality, cx));
-        self.restart_engine(cx);
+        self.retune(true, cx);
     }
 
     pub fn set_normalisation(&mut self, on: bool, cx: &mut Context<Self>) {
@@ -3430,7 +3446,7 @@ impl Playback {
         self.normalisation = on;
         self.settings
             .update(cx, |settings, cx| settings.set_normalisation(on, cx));
-        self.restart_engine(cx);
+        self.retune(false, cx);
     }
 
     /// Whether the current track plays through the local engine.
@@ -3439,6 +3455,42 @@ impl Playback {
             .as_ref()
             .and_then(|track| track.id.as_deref())
             .is_some_and(music::plays_locally)
+    }
+
+    /// Hands the changed settings to the running engines. One that cannot take them is rebuilt.
+    /// With `refetch` the streaming engine reloads the current track at the new ask where it
+    /// stands, since what it fetched is at the old one.
+    fn retune(&mut self, refetch: bool, cx: &mut Context<Self>) {
+        let tuning = self.tuning();
+        // both engines drop what they fetched or lined up ahead at the old ask
+        if refetch {
+            self.preloaded = None;
+        }
+        if self
+            .local_engine
+            .as_ref()
+            .is_some_and(|engine| !engine.retune(tuning))
+        {
+            self.restart_output(true, None, cx);
+        }
+        match self.engine.as_ref().map(|engine| engine.retune(tuning)) {
+            Some(false) => self.restart_output(false, None, cx),
+            Some(true) if refetch => self.reopen(false, None, false, cx),
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    /// The settings the engines play with.
+    fn tuning(&self) -> Tuning {
+        Tuning {
+            normalisation: self.normalisation,
+            gapless: self.gapless,
+            ask: Ask {
+                quality: self.quality,
+                transcode: self.transcode,
+            },
+        }
     }
 
     /// Rebuilds the streaming engine after a setting it was configured with changed, resuming
@@ -3484,6 +3536,18 @@ impl Playback {
         heard: Option<(String, Duration)>,
         cx: &mut Context<Self>,
     ) {
+        self.reopen(local, heard, true, cx);
+    }
+
+    /// Reloads the current track where it stands on the local or the streaming engine, as
+    /// [`Self::restart_output`] says, rebuilding that engine first when `rebuild` is set.
+    fn reopen(
+        &mut self,
+        local: bool,
+        heard: Option<(String, Duration)>,
+        rebuild: bool,
+        cx: &mut Context<Self>,
+    ) {
         let running = match local {
             true => self.local_engine.is_some(),
             false => self.engine.is_some(),
@@ -3521,14 +3585,16 @@ impl Playback {
             self.resume_at = Some(at);
         }
 
-        log::info!("playback: restarting after the audio output changed");
-        match local {
-            true => {
+        match (rebuild, local) {
+            (false, _) => self.prepare_resume(cx),
+            (true, true) => {
+                log::info!("playback: restarting after the audio output changed");
                 self.local_task = None;
                 retire(self.local_engine.take());
                 self.start_local_engine(playback, cx);
             }
-            false => {
+            (true, false) => {
+                log::info!("playback: restarting after the audio output changed");
                 self.task = None;
                 retire(self.engine.take());
                 self.start_engine(playback, cx);
@@ -3576,22 +3642,23 @@ impl Playback {
         }
     }
 
-    /// Builds the streaming engine and starts pumping its events.
-    fn start_engine(&mut self, playback: Arc<dyn PlaybackFactory>, cx: &mut Context<Self>) {
-        let config = PlaybackConfig {
-            normalisation: self.normalisation,
-            gapless: self.gapless,
+    /// What an engine starts with: the settings and the handles every engine shares.
+    fn config(&self) -> PlaybackConfig {
+        PlaybackConfig {
+            tuning: self.tuning(),
             crossfade: self.crossfade,
             position_interval: POSITION_INTERVAL,
             gain: gain(self.level),
-            transcode: self.transcode,
-            quality: self.quality,
             equalizer: self.equalizer.clone(),
             meter: self.meter.clone(),
             analyzer: self.analyzer.clone(),
             vault: Some(self.vault.clone()),
-        };
-        let (engine, events) = playback.start(config);
+        }
+    }
+
+    /// Builds the streaming engine and starts pumping its events.
+    fn start_engine(&mut self, playback: Arc<dyn PlaybackFactory>, cx: &mut Context<Self>) {
+        let (engine, events) = playback.start(self.config());
 
         self.listen(events, false, cx);
         self.engine = Some(engine);
@@ -3606,20 +3673,7 @@ impl Playback {
     }
 
     fn start_local_engine(&mut self, playback: Arc<dyn PlaybackFactory>, cx: &mut Context<Self>) {
-        let config = PlaybackConfig {
-            normalisation: self.normalisation,
-            gapless: self.gapless,
-            crossfade: self.crossfade,
-            position_interval: POSITION_INTERVAL,
-            gain: gain(self.level),
-            transcode: self.transcode,
-            quality: self.quality,
-            equalizer: self.equalizer.clone(),
-            meter: self.meter.clone(),
-            analyzer: self.analyzer.clone(),
-            vault: Some(self.vault.clone()),
-        };
-        let (engine, events) = playback.start(config);
+        let (engine, events) = playback.start(self.config());
 
         self.listen(events, true, cx);
         self.local_engine = Some(engine);
@@ -4008,7 +4062,7 @@ impl Playback {
             track.name,
             wait.as_secs()
         );
-        if self.throttles == 1 {
+        if self.throttles == 2 {
             Toasts::about(Outcome::Failed, "toast-throttled", provider, cx);
         }
         self.blocked_until = Some(Instant::now() + wait);

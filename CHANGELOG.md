@@ -7,6 +7,32 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- See new releases from artists you follow on Spotify and Apple Music, with release type filters and six months of history at a time (`#1955`).
+- On Navidrome, Copy link on a song, album, artist, or playlist copies a public share link until it expires, unless the server has sharing turned off (`#1977`).
+- Sort songs, albums, and artists in random order from the Sort menu, and refresh the page to shuffle them again (`#1971`).
+- Search and Quick Search (`Ctrl+K`) find your radio stations by name or website, and playing one queues your other stations around it (`#1979`).
+- Click the cover on a song's page to open it full size, the same way as on album and artist pages (`#1987`).
+- On Windows, Direct to hardware in the output picker plays in WASAPI exclusive mode, and Match sample rate switches the device to each track's sample rate (`#1990`).
+- Record plays to History when streaming on Spotify and YouTube Music as well as local playback.
+
+### Changed
+
+- Song lists display a track's subtitle from Navidrome, or its version from Tidal and Deezer, in a fainter color after the title (`#1985`).
+- A local album's page lists every other release by each of its artists under "More by …", and similar artists sit in their own row below (`#1982`).
+- The full-size cover viewer lightly blurs the page behind it (`#1987`).
+- On wide windows, settings and pages align with the player bar at the center of the window when there is room beside the sidebars (`#2008`).
+- Toolbar buttons and the search field slide smoothly into and out of place when switching views or opening search (`#2007`).
+- Romanized Chinese lyrics use lowercase pinyin with tone marks instead of capitalized plain letters.
+
+### Fixed
+
+- Turning on Blur UI no longer shifts the player bar and side-panel lyrics downward (`#2032`).
+- A Plex server's dashboard now tracks playing song progress cleanly across play, pause, and seek events (`#1981`).
+- Popover buttons now close cleanly on left click without lingering or blocking right-click menus.
+- Auto-play radio suggestions stay disabled cleanly when the provider does not support recommendations (`#1996`).
+
 ## [2.3.7] - 2026-12-02
 
 ### Added

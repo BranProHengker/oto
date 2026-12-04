@@ -28,6 +28,7 @@ mod potoken;
 mod profile;
 mod queue;
 mod radio_stations;
+mod releases;
 mod remote;
 mod requirements;
 mod scan;
@@ -87,6 +88,9 @@ pub use queue::{
     Shuffle, Stub,
 };
 pub use radio_stations::{Keeper, Listed, RadioStations};
+pub use releases::{
+    NewRelease, ReleaseDay, ReleaseKind, Releases, ReleasesState, days as release_days,
+};
 pub use remote::{Remote, attach as attach_remote};
 pub use requirements::{Requirement, Requirements};
 pub use scan::Scan;
@@ -257,6 +261,8 @@ pub struct Sonora {
     pub queue: Entity<Queue>,
     /// The internet radio stations of the Radio page.
     pub radio_stations: Entity<RadioStations>,
+    /// The new releases of the followed artists.
+    pub releases: Entity<Releases>,
     pub requirements: Entity<Requirements>,
     pub scan: Entity<Scan>,
     pub scrobbling: Entity<Scrobbling>,
@@ -363,6 +369,7 @@ pub fn init(
             cx,
         )
     });
+    let releases = cx.new(|cx| Releases::new(session.clone(), &library, io.clone(), cx));
     let scan = cx.new(|cx| Scan::new(session.clone(), cx));
     let scrobbling = cx.new(|cx| {
         Scrobbling::new(
@@ -480,6 +487,7 @@ pub fn init(
         potoken,
         queue,
         radio_stations,
+        releases,
         requirements,
         scan,
         scrobbling,

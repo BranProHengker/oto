@@ -27,6 +27,7 @@ number-group = { "," }
 
 # navigation
 nav-history = Riwayat
+nav-releases = Rilisan Baru
 nav-home = Beranda
 nav-search = Cari
 nav-library = Koleksi Anda
@@ -108,6 +109,7 @@ column-album = Album
 column-genre = Genre
 column-date-added = Tanggal Ditambahkan
 column-date-liked = Tanggal disukai
+column-random = Acak
 column-added-by = Ditambahkan Oleh
 column-modified = Diubah
 column-length = Durasi
@@ -482,8 +484,9 @@ artist-filter-singles = Single
 artist-filter-eps = EP
 artist-appears-on = Muncul di
 album-also-like = Anda mungkin juga suka
+album-more-by = Lainnya oleh { $artist }
+album-similar-artists = Artis serupa
 album-tab-albums = Album
-album-tab-artists = Artis
 album-label = ℗ { $label }
 
 # user profile page
@@ -537,6 +540,7 @@ search-results = Hasil pencarian
 search-songs = Lagu
 search-artists = Artis
 search-albums-playlists = Album & playlist
+search-songs-stations = Lagu & stasiun radio
 search-tag = { $kind } ·
 search-saved = { $count ->
    *[other] { $count } lagu di Koleksi
@@ -595,6 +599,9 @@ language-zxx = Tanpa konten linguistik
 # counts
 count-songs = { $count ->
    *[other] { $count } lagu
+}
+count-releases = { $count ->
+   *[other] { $count } rilisan
 }
 count-tracks = { $count ->
    *[other] { $count } trek
@@ -1569,6 +1576,7 @@ toast-settings-broken = Perbaiki baris { $name } di settings.json untuk menyimpa
 toast-tray-unavailable = Tidak ada baki sistem untuk menampilkan ikon
 toast-undo = Urungkan
 toast-link-copied = Tautan disalin
+toast-share-failed = Server gagal membuat tautan berbagi
 toast-link-sign-in = Masuk ke { $name } untuk membuka tautan ini
 toast-keybind-taken = { $name } tidak lagi memiliki pintasan itu
 toast-link-unreadable = Tautan itu tidak mengarah ke apa pun yang bisa dibuka Sonora
@@ -1637,3 +1645,21 @@ nav-radio = Radio
 stations-empty = Stasiun radio yang ditambahkan di server kamu akan muncul di sini.
 stations-not-loaded = Stasiun radio gagal dimuat.
 count-stations = { $count } stasiun
+
+# Rilisan baru
+releases-eyebrow = Dari artis yang Anda ikuti
+releases-checking = Memeriksa { $done } dari { $total } artis
+releases-filters = Jenis rilisan
+releases-filter-albums = Album
+releases-filter-singles = Single dan EP
+releases-filter-compilations = Kompilasi
+releases-filter-appears-on = Muncul di
+releases-empty = Tidak ada rilisan dari artis yang Anda ikuti dalam periode ini.
+releases-no-artists = Ikuti artis untuk melihat rilisan baru mereka di sini.
+releases-filtered = Tidak ada rilisan dengan jenis ini.
+releases-not-loaded = Rilisan baru gagal dimuat.
+releases-load-more = Muat lebih banyak
+releases-unsupported = Layanan ini belum mendukung Rilisan Baru.
+releases-guest = Rilisan Baru tidak tersedia di mode tamu. Tanpa akun yang masuk, Oto tidak bisa melihat artis yang Anda ikuti.
+releases-offline = Sambungkan ulang untuk menyelesaikan pemuatan rilisan baru.
+releases-incomplete = Rilisan dari beberapa artis gagal dimuat.

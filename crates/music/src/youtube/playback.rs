@@ -22,7 +22,9 @@ use crate::stream::{PREROLL, Plain, Reader, Source, Stream};
 use crate::trim::{self, Trim};
 use crate::vault::{Recording, Shelf};
 use crate::youtube::segments::Segments;
-use crate::{Encoding, Offer, PlaybackConfig, PlaybackEvents, PlaybackFactory, Player, Quality};
+use crate::{
+    Ask, Encoding, Offer, PlaybackConfig, PlaybackEvents, PlaybackFactory, Player, Quality,
+};
 
 /// How long opening stream metadata (including initial player JS fetch and QuickJS preprocessing)
 /// may take before the attempt is retried.
@@ -87,7 +89,6 @@ impl PlaybackFactory for Factory {
         engine::start(
             YouTube {
                 api: self.api.clone(),
-                ceiling: ceiling(config.quality),
                 shelf: config.vault.as_ref().map(|vault| vault.shelf("youtube")),
             },
             config,
@@ -97,8 +98,6 @@ impl PlaybackFactory for Factory {
 
 struct YouTube {
     api: Arc<YtMusic>,
-    /// The highest bitrate a stream is chosen at, in bits per second, or `None` for the best.
-    ceiling: Option<u32>,
     /// Where played tracks are kept, so playing one again asks YouTube for nothing.
     shelf: Option<Shelf>,
 }
@@ -135,13 +134,14 @@ impl Fetch for YouTube {
     /// Opens the stream and waits for the preroll, giving a stalled attempt one more go before
     /// failing. Only a timeout is retried, since a refusal from the stream host is as final the
     /// second time.
-    async fn load(&self, id: &str) -> Result<Loaded> {
-        if let Some(loaded) = self.recall(id).await {
+    async fn load(&self, id: &str, ask: Ask) -> Result<Loaded> {
+        let ceiling = ceiling(ask.quality);
+        if let Some(loaded) = self.recall(id, ceiling).await {
             return Ok(loaded);
         }
         let mut attempt = 1;
         loop {
-            match attempt_open(&self.api, id, self.ceiling, self.shelf.as_ref()).await {
+            match attempt_open(&self.api, id, ceiling, self.shelf.as_ref()).await {
                 Err(error) if attempt < ATTEMPTS && error.is::<tokio::time::error::Elapsed>() => {
                     log::warn!("playback: {id} stalled, trying again: {error:#}");
                     attempt += 1;
@@ -230,12 +230,8 @@ impl Fetch for YouTube {
 impl YouTube {
     /// The track from the vault, when it was kept at the quality asked for. Nothing here
     /// reaches YouTube, so a kept track needs no player request and no token.
-    async fn recall(&self, id: &str) -> Option<Loaded> {
-        let kept = self
-            .shelf
-            .as_ref()?
-            .find(id, &variant(self.ceiling))
-            .await?;
+    async fn recall(&self, id: &str, ceiling: Option<u32>) -> Option<Loaded> {
+        let kept = self.shelf.as_ref()?.find(id, &variant(ceiling)).await?;
         let facts = serde_json::from_slice::<Facts>(&kept.facts)
             .inspect_err(|error| {
                 log::warn!("playback: the kept facts of {id} do not read: {error}")

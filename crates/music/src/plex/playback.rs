@@ -15,7 +15,7 @@ use crate::engine::{self, Fetch, Loudness};
 use crate::plex::client::{Details, PlexClient};
 use crate::stream::{Plain, Reader, Stream};
 use crate::vault::{Recording, Shelf};
-use crate::{PlaybackConfig, PlaybackEvents, PlaybackFactory, Player};
+use crate::{Ask, PlaybackConfig, PlaybackEvents, PlaybackFactory, Player};
 
 /// A track downloading, and what the server says about its length and loudness.
 #[derive(Clone)]
@@ -115,7 +115,7 @@ impl Fetch for Plex {
 
     /// Asks the server where the file is and how loud it is, then opens it. A kept track asks
     /// the server nothing.
-    async fn load(&self, id: &str) -> Result<Loaded> {
+    async fn load(&self, id: &str, _ask: Ask) -> Result<Loaded> {
         if let Some(loaded) = self.recall(id).await {
             return Ok(loaded);
         }

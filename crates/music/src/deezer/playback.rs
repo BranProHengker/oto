@@ -17,7 +17,7 @@ use crate::deezer::{Stream, Striped};
 use crate::engine::{self, Fetch, Loudness};
 use crate::stream::Reader;
 use crate::vault::{Recording, Shelf};
-use crate::{PlaybackConfig, PlaybackEvents, PlaybackFactory, Player, Quality};
+use crate::{Ask, PlaybackConfig, PlaybackEvents, PlaybackFactory, Player};
 
 /// A track downloading and decrypting, and how long and how loud Deezer says it is.
 #[derive(Clone)]
@@ -42,7 +42,6 @@ impl PlaybackFactory for Factory {
         engine::start(
             Deezer {
                 client: self.client.clone(),
-                quality: config.quality,
                 shelf: config.vault.as_ref().map(|vault| vault.shelf("deezer")),
             },
             config,
@@ -52,8 +51,6 @@ impl PlaybackFactory for Factory {
 
 struct Deezer {
     client: DeezerClient,
-    /// The level every track is asked for at.
-    quality: Quality,
     /// Where played tracks are kept, still striped the way the CDN sent them.
     shelf: Option<Shelf>,
 }
@@ -110,12 +107,12 @@ impl Fetch for Deezer {
     /// Resolves the stream url and its key together, since one answer carries both, at the
     /// chosen level or the best below it the license covers. The download starts decrypting as
     /// it arrives.
-    async fn load(&self, id: &str) -> Result<Loaded> {
-        let served = self.client.served(self.quality).await;
+    async fn load(&self, id: &str, ask: Ask) -> Result<Loaded> {
+        let served = self.client.served(ask.quality).await;
         if let Some(loaded) = self.recall(id, served).await {
             return Ok(loaded);
         }
-        let opened = self.client.open_stream(id, self.quality).await?;
+        let opened = self.client.open_stream(id, ask.quality).await?;
         let total = opened.response.content_length();
         let body = match &self.shelf {
             Some(shelf) => {

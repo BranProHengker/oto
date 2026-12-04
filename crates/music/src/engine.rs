@@ -33,8 +33,8 @@ use crate::sink::{Cue, Paced, packet, watch_for_output};
 use crate::spectrum::Spectrum;
 use crate::vault::Shelf;
 use crate::{
-    Encoding, Fraction, Normalisation, PlaybackConfig, PlaybackEvent, PlaybackEvents, Player,
-    TrackSignal,
+    Ask, Encoding, Fraction, Normalisation, PlaybackConfig, PlaybackEvent, PlaybackEvents, Player,
+    TrackSignal, Tuning,
 };
 
 /// How often a download reports how far it has got.
@@ -101,8 +101,8 @@ pub trait Fetch: Send + Sync + 'static {
         true
     }
 
-    /// Fetches a track: enough of it to start decoding, not all of it.
-    async fn load(&self, id: &str) -> Result<Self::Loaded>;
+    /// Fetches a track at `ask`: enough of it to start decoding, not all of it.
+    async fn load(&self, id: &str, ask: Ask) -> Result<Self::Loaded>;
 
     /// How long the track is, when the fetch learned it. The engine announces it so a seek bar
     /// has something to draw before the decoder knows.
@@ -235,6 +235,8 @@ enum Command {
     Seek(Duration),
     Gain(f32),
     Crossfade(Duration),
+    /// Take new settings. A changed ask drops what was fetched ahead at the old one.
+    Retune(Tuning),
     /// Fetch a whole track into the downloads without playing it, and say how that went.
     Download {
         id: String,
@@ -275,6 +277,8 @@ enum Job<F: Fetch> {
     Seek(Duration),
     Gain(f32),
     Crossfade(Duration),
+    /// Turn normalisation on or off, for the track decoding now and every one after it.
+    Normalise(bool),
 }
 
 struct Handle {
@@ -345,6 +349,10 @@ impl Player for Handle {
 
     fn set_crossfade(&self, crossfade: Duration) {
         self.commands.send(Command::Crossfade(crossfade)).ok();
+    }
+
+    fn retune(&self, tuning: Tuning) -> bool {
+        self.commands.send(Command::Retune(tuning)).is_ok()
     }
 
     fn spectrum(&self) -> Option<Spectrum> {
@@ -531,7 +539,7 @@ async fn engine_loop<F: Fetch>(
     let audio_events = events.clone();
     let audio_fetch = fetch.clone();
     let interval = config.position_interval;
-    let normalisation = config.normalisation;
+    let normalisation = config.tuning.normalisation;
     let crossfade = config.crossfade;
     let spawned = std::thread::Builder::new()
         .name(format!("{}-audio", fetch.name()))
@@ -558,6 +566,8 @@ async fn engine_loop<F: Fetch>(
 
     // what the next admitted write means, held until the audio actually reaches the output
     let mut announcing: Option<PlaybackEvent> = None;
+    let mut ask = config.tuning.ask;
+    let mut normalise = config.tuning.normalisation;
     let mut epoch = 0u64;
     let mut awaited: Option<u64> = None;
     let mut inflight: Option<tokio::task::AbortHandle> = None;
@@ -656,7 +666,7 @@ async fn engine_loop<F: Fetch>(
                             None => {
                                 ahead = None;
                                 awaited = Some(epoch);
-                                inflight = Some(spawn(&fetch, id, epoch, None, &fetched));
+                                inflight = Some(spawn(&fetch, id, ask, epoch, None, &fetched));
                             }
                         }
                     }
@@ -686,7 +696,7 @@ async fn engine_loop<F: Fetch>(
                             }
                             None => {
                                 Preload::request(&mut preloading, &mut preload_sequence, id.clone(), segue, |request| {
-                                    spawn(&fetch, id, epoch, Some(request), &fetched)
+                                    spawn(&fetch, id, ask, epoch, Some(request), &fetched)
                                 });
                             }
                         }
@@ -746,10 +756,30 @@ async fn engine_loop<F: Fetch>(
                     Command::Crossfade(crossfade) => {
                         jobs.send(Job::Crossfade(crossfade)).ok();
                     }
+                    Command::Retune(tuning) => {
+                        if tuning.normalisation != normalise {
+                            normalise = tuning.normalisation;
+                            jobs.send(Job::Normalise(normalise)).ok();
+                        }
+                        // The app reloads the current track at the new ask. What was fetched,
+                        // is fetching or is lined up is at the old one, so it goes, and a fetch
+                        // still out cannot report a failure for the track being reloaded.
+                        if tuning.ask != ask {
+                            ask = tuning.ask;
+                            epoch += 1;
+                            awaited = None;
+                            inflight = None;
+                            ahead = None;
+                            preloading = None;
+                            segued = None;
+                            waiting = None;
+                            jobs.send(Job::Unqueue).ok();
+                        }
+                    }
                     Command::Download { id, progress, done } => {
                         let fetch = fetch.clone();
                         tokio::spawn(async move {
-                            done.send(download(&*fetch, &id, &progress).await).ok();
+                            done.send(download(&*fetch, &id, ask, &progress).await).ok();
                         });
                     }
                     Command::Unseal { ids, done } => {
@@ -1019,6 +1049,7 @@ fn queue_segue<F: Fetch>(
 fn spawn<F: Fetch>(
     fetch: &Arc<F>,
     id: String,
+    ask: Ask,
     epoch: u64,
     preload: Option<u64>,
     fetched: &UnboundedSender<Fetched<F>>,
@@ -1026,7 +1057,7 @@ fn spawn<F: Fetch>(
     let fetch = fetch.clone();
     let fetched = fetched.clone();
     tokio::spawn(async move {
-        let result = fetch.load(&id).await;
+        let result = fetch.load(&id, ask).await;
         fetched
             .send(Fetched {
                 epoch,
@@ -1093,28 +1124,12 @@ impl<F: Fetch> Playing<F> {
         let (source, base) = fetch.open_near(id, &loaded, at)?;
         let gain = normalisation(normalise, fetch.loudness(&loaded));
         let (channels, rate) = (source.channels().get(), source.sample_rate().get());
-        let track = TrackSignal {
-            encoding: fetch.encoding(&loaded),
-            rate,
-            channels,
-            normalisation: match normalise {
-                true => Normalisation::Gain(20. * gain.log10()),
-                false => Normalisation::Off,
-            },
-            direct: false,
-        };
-        events
-            .send(PlaybackEvent::Signal {
-                id: id.to_owned(),
-                track,
-            })
-            .ok();
         let total_frames = fetch
             .length(&loaded)
             .filter(|d| !d.is_zero())
             .map(|d| (d.as_secs_f64() * f64::from(rate)).round() as u64);
         let decoded_frames = (base.as_secs_f64() * f64::from(rate)).round() as u64;
-        Some(Self {
+        let playing = Self {
             id: id.to_owned(),
             channels,
             rate,
@@ -1126,7 +1141,29 @@ impl<F: Fetch> Playing<F> {
             decoded_frames,
             total_frames,
             preloaded_samples: Vec::new(),
-        })
+        };
+        playing.announce(fetch, normalise, events);
+        Some(playing)
+    }
+
+    /// Reports what this track decodes to and the gain it plays at as a `Signal` event.
+    fn announce(&self, fetch: &F, normalise: bool, events: &UnboundedSender<PlaybackEvent>) {
+        let track = TrackSignal {
+            encoding: fetch.encoding(&self.loaded),
+            rate: self.rate,
+            channels: self.channels,
+            normalisation: match normalise {
+                true => Normalisation::Gain(20. * self.gain.log10()),
+                false => Normalisation::Off,
+            },
+            direct: false,
+        };
+        events
+            .send(PlaybackEvent::Signal {
+                id: self.id.clone(),
+                track,
+            })
+            .ok();
     }
 
     /// Skips leading silent frames (up to `max_frames`) so the track's sound begins immediately,
@@ -1294,7 +1331,7 @@ fn audio_loop<F: Fetch>(
     joins: UnboundedSender<Joined>,
     events: UnboundedSender<PlaybackEvent>,
     interval: Duration,
-    normalise: bool,
+    mut normalise: bool,
     heard: Heard,
     mut crossfade: Duration,
 ) {
@@ -1578,6 +1615,13 @@ fn audio_loop<F: Fetch>(
                 }
                 Job::Gain(level) => paced.set_volume(level),
                 Job::Crossfade(fade) => crossfade = fade,
+                Job::Normalise(on) => {
+                    normalise = on;
+                    if let Some(held) = &mut current {
+                        held.gain = normalisation(on, fetch.loudness(&held.loaded));
+                        held.announce(fetch.as_ref(), on, &events);
+                    }
+                }
             }
             continue;
         }
@@ -1811,7 +1855,7 @@ fn normalisation(enabled: bool, loudness: Option<Loudness>) -> f32 {
 
 /// Fetches all of track `id` into the downloads, the way a play would fetch it, and holds on to
 /// it until the last byte is in. A track already downloaded costs nothing.
-async fn download<F: Fetch>(fetch: &F, id: &str, progress: &Fraction) -> Result<()> {
+async fn download<F: Fetch>(fetch: &F, id: &str, ask: Ask, progress: &Fraction) -> Result<()> {
     let shelf = fetch.shelf().context("this provider keeps nothing")?;
     shelf.settle().await;
     if shelf.holds(id) {
@@ -1823,7 +1867,7 @@ async fn download<F: Fetch>(fetch: &F, id: &str, progress: &Fraction) -> Result<
     };
     shelf.want(id, label);
     let fetched = async {
-        let loaded = fetch.load(id).await?;
+        let loaded = fetch.load(id, ask).await?;
         let arrived = fetch.downloaded(&loaded);
         tokio::pin!(arrived);
         let mut ticks = tokio::time::interval(PROGRESS_EVERY);

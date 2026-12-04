@@ -15,7 +15,7 @@ use ui::{
     TableState, snapped, table, vacant,
 };
 
-use crate::chrome::{Chrome, Searchable, Toolbar, Tooled, tools};
+use crate::chrome::{Chrome, Searchable, Tool, Toolbar, Tooled, tools};
 use crate::shared::album_grid::CardGrid;
 use crate::shared::blend::Joined;
 use crate::shared::cards::track_status;
@@ -254,12 +254,7 @@ impl RadioView {
             true => theme.primary,
             false => theme.foreground,
         };
-        let caption = listed
-            .station
-            .homepage
-            .as_deref()
-            .and_then(host)
-            .unwrap_or_else(|| host(&listed.station.address).unwrap_or_default());
+        let caption = listed.station.caption().unwrap_or_default().to_owned();
         let (toggled, started) = (self.playback.clone(), self.playback.clone());
         let (first, again) = (dial.clone(), dial.clone());
         let me = self.me.clone();
@@ -438,7 +433,7 @@ impl Render for RadioView {
         let page = Scroller::new("radio-page", &self.scrollbar)
             .bottom_inset(Chrome::track_bottom(cx))
             .top_inset(page::below_head(window, cx))
-            .px(Chrome::margin(window, cx))
+            .map(|page| crate::chrome::Chrome::sides(Pixels::ZERO, window, cx).pad(page))
             .pt(inset)
             .pb(inset)
             .child(div().px(inset).pb(inset).child(self.header(cx)))
@@ -492,17 +487,19 @@ impl Tooled for RadioView {
         self.toolbar.clone()
     }
 
-    fn tools(&self, cx: &App) -> Vec<AnyElement> {
+    fn tools(&self, cx: &App) -> Vec<Tool> {
         let viewed = self.me.clone();
 
         vec![
-            Button::new("new-station")
-                .icon("icons/plus.svg")
-                .tooltip("station-create")
-                .small()
-                .ghost()
-                .on_click(|_, window, cx| StationEditor::open(StationEdit::Create, window, cx))
-                .into_any_element(),
+            Tool::new(
+                "new-station",
+                Button::new("new-station")
+                    .icon("icons/plus.svg")
+                    .tooltip("station-create")
+                    .small()
+                    .ghost()
+                    .on_click(|_, window, cx| StationEditor::open(StationEdit::Create, window, cx)),
+            ),
             tools::views(&self.popovers, self.mode(cx), move |mode, cx| {
                 viewed.update(cx, |view, cx| view.set_mode(mode, cx)).ok();
             }),
@@ -537,12 +534,4 @@ fn page_menu(cx: &App) -> Menu {
 fn tune(playback: &Entity<Playback>, dial: &Dial, index: usize, cx: &mut App) {
     let tracks = dial.to_vec();
     playback.update(cx, |playback, cx| playback.start(tracks, index, None, cx));
-}
-
-/// The host of a web address without its `www.`, which is all a card has room for.
-pub(crate) fn host(address: &str) -> Option<String> {
-    let rest = address.split_once("://").map_or(address, |(_, rest)| rest);
-    let host = rest.split(['/', '?', '#', ':']).next()?.trim();
-    let host = host.strip_prefix("www.").unwrap_or(host);
-    (!host.is_empty()).then(|| host.to_owned())
 }

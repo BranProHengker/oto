@@ -1,12 +1,14 @@
 use std::collections::{HashMap, HashSet};
 
 use anyhow::{Context as _, Result};
+use jiff::civil::Date;
 use librespot_core::{Session, SpotifyUri};
 use librespot_protocol::extended_metadata::{BatchedEntityRequest, EntityRequest, ExtensionQuery};
 use librespot_protocol::extension_kind::ExtensionKind;
-use librespot_protocol::metadata::{Artist as ArtistMessage, Image};
+use librespot_protocol::metadata::{AlbumGroup, Artist as ArtistMessage, Image};
 use protobuf::{EnumOrUnknown, Message as _};
 
+use crate::calendar;
 use crate::spotify::collection2::SavedItem;
 use crate::spotify::pace::paced;
 use crate::spotify::{albums, collection, collection2, pathfinder, wire};
@@ -19,6 +21,8 @@ const ALBUM_PREFIX: &str = "spotify:album:";
 const TRACK_PREFIX: &str = "spotify:track:";
 const UNKNOWN: &str = "Unknown";
 const TOP_TRACKS: usize = 30;
+/// How many releases of each own group a feed read hydrates in its first round.
+const FEED_HEAD: usize = 8;
 /// How many releases the ranking reads the tracks of. A release holds ten or so tracks, so
 /// this hands the sort well over the thirty it keeps, and every release past that is a read
 /// of an album nothing will show.
@@ -54,6 +58,178 @@ pub async fn catalogue(
         top_tracks,
         ..Default::default()
     })
+}
+
+/// Reads the feed releases of several artists in one metadata request per round, one answer per
+/// id in order. Spotify lists an artist's own albums, singles and compilations newest first but
+/// leaves their dates out of the artist record, so each group is hydrated from its head, `FEED_HEAD`
+/// releases at first and twice as many each round, until one older than `since` turns up.
+/// Appearances come in no order, so they are hydrated whole and only when `appearances` asks.
+pub(crate) async fn releases_since(
+    session: &Session,
+    artist_ids: &[String],
+    since: Date,
+    appearances: bool,
+) -> Result<Vec<Result<(ArtistCatalogue, bool)>>> {
+    if artist_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let request = BatchedEntityRequest {
+        entity_request: artist_ids
+            .iter()
+            .map(|id| EntityRequest {
+                entity_uri: format!("{ARTIST_PREFIX}{id}"),
+                query: vec![ExtensionQuery {
+                    extension_kind: EnumOrUnknown::new(ExtensionKind::ARTIST_V4),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let response = paced(|| session.spclient().get_extended_metadata(request.clone()))
+        .await
+        .context("cannot read artist metadata")?;
+    let mut artists = HashMap::new();
+    for array in response.extended_metadata {
+        for entity in array.extension_data {
+            if let Ok(message) = ArtistMessage::parse_from_bytes(&entity.extension_data.value) {
+                artists.insert(entity.entity_uri, message);
+            }
+        }
+    }
+
+    let mut feeds: Vec<_> = artist_ids
+        .iter()
+        .map(|id| {
+            let uri = format!("{ARTIST_PREFIX}{id}");
+            artists
+                .remove(&uri)
+                .map(|artist| Feed::new(&artist, appearances))
+        })
+        .collect();
+
+    let mut known = HashMap::new();
+    let mut head = FEED_HEAD;
+    let mut first = true;
+    loop {
+        let mut wanted = Vec::new();
+        for feed in feeds.iter_mut().flatten() {
+            for group in feed.groups.iter().filter(|group| !group.done) {
+                wanted.extend(group.uris[group.read..].iter().take(head).cloned());
+            }
+            if first {
+                wanted.extend(feed.appearances.iter().cloned());
+            }
+        }
+        if wanted.is_empty() {
+            break;
+        }
+        known.extend(albums::metadata(session, &wanted).await?);
+        for feed in feeds.iter_mut().flatten() {
+            feed.advance(head, since, &known);
+        }
+        first = false;
+        head *= 2;
+    }
+
+    Ok(feeds
+        .into_iter()
+        .zip(artist_ids)
+        .map(|(feed, id)| {
+            let feed =
+                feed.with_context(|| format!("Spotify omitted the metadata of artist {id}"))?;
+            let releases: Vec<_> = feed
+                .groups
+                .iter()
+                .flat_map(|group| &group.uris[..group.read])
+                .cloned()
+                .collect();
+            let catalogue = ArtistCatalogue {
+                albums: newest_first(releases.iter().filter_map(|uri| known.get(uri).cloned())),
+                appears_on: feed
+                    .appearances
+                    .iter()
+                    .filter_map(|uri| known.get(uri).cloned())
+                    .collect(),
+                top_tracks: Vec::new(),
+            };
+            Ok((catalogue, feed.older))
+        })
+        .collect())
+}
+
+/// One artist's feed read: its own groups, each read from the head, and its appearances.
+struct Feed {
+    groups: [FeedGroup; 3],
+    appearances: Vec<String>,
+    /// Whether a group reached a release older than the cutoff.
+    older: bool,
+}
+
+/// One of an artist's own release groups, newest first, and how far it has been read.
+struct FeedGroup {
+    uris: Vec<String>,
+    read: usize,
+    done: bool,
+}
+
+impl Feed {
+    fn new(artist: &ArtistMessage, appearances: bool) -> Self {
+        let mut seen = HashSet::new();
+        let groups = [
+            &artist.album_group,
+            &artist.single_group,
+            &artist.compilation_group,
+        ]
+        .map(|groups| {
+            let uris: Vec<_> = group_uris(groups)
+                .filter(|uri| seen.insert(uri.clone()))
+                .collect();
+            FeedGroup {
+                done: uris.is_empty(),
+                uris,
+                read: 0,
+            }
+        });
+        let appearances = match appearances {
+            true => group_uris(&artist.appears_on_group)
+                .filter(|uri| !seen.contains(uri))
+                .collect(),
+            false => Vec::new(),
+        };
+        Self {
+            groups,
+            appearances,
+            older: false,
+        }
+    }
+
+    /// Moves each unfinished group past the `head` releases just hydrated, closing it at the end
+    /// of the group or at a release older than `since`.
+    fn advance(&mut self, head: usize, since: Date, known: &HashMap<String, Album>) {
+        for group in self.groups.iter_mut().filter(|group| !group.done) {
+            let end = (group.read + head).min(group.uris.len());
+            let crossed = group.uris[group.read..end].iter().any(|uri| {
+                known
+                    .get(uri)
+                    .and_then(|album| calendar::full_day(&album.release_date))
+                    .is_some_and(|day| day < since)
+            });
+            group.read = end;
+            group.done = crossed || end == group.uris.len();
+            self.older |= crossed;
+        }
+    }
+}
+
+fn group_uris(groups: &[AlbumGroup]) -> impl Iterator<Item = String> + '_ {
+    groups
+        .iter()
+        .flat_map(|group| group.album.iter())
+        .filter_map(|album| collection::base62(album.gid()))
+        .map(|id| format!("{ALBUM_PREFIX}{id}"))
 }
 
 /// Keeps the overview's popular tracks first, then ranks the discography by Spotify popularity.

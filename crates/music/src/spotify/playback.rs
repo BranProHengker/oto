@@ -273,7 +273,7 @@ impl Keeper {
         Self {
             session: session.clone(),
             shelf: config.vault.as_ref().map(|vault| vault.shelf("spotify")),
-            bitrate: bitrate(config.quality),
+            bitrate: bitrate(config.tuning.ask.quality),
         }
     }
 
@@ -416,10 +416,10 @@ impl Engine {
             .clone()
             .map(|shelf| Arc::new(Kept(shelf)) as Arc<dyn Offline>);
         let player_config = PlayerConfig {
-            bitrate: bitrate(config.quality),
+            bitrate: bitrate(config.tuning.ask.quality),
             offline,
-            normalisation: config.normalisation,
-            gapless: config.gapless,
+            normalisation: config.tuning.normalisation,
+            gapless: config.tuning.gapless,
             position_update_interval: Some(config.position_interval),
             ..Default::default()
         };
@@ -459,9 +459,9 @@ impl Engine {
             cue,
             spectrum,
             signals,
-            gapless: config.gapless,
-            normalisation: config.normalisation,
-            encoding: offered(config.quality),
+            gapless: config.tuning.gapless,
+            normalisation: config.tuning.normalisation,
+            encoding: offered(config.tuning.ask.quality),
             keeper,
         };
         (engine, events)

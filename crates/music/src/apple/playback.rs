@@ -26,7 +26,7 @@ use crate::engine::{self, Fetch, Loudness};
 use crate::stream::Reader;
 use crate::trim;
 use crate::vault::Shelf;
-use crate::{Encoding, PlaybackConfig, PlaybackEvents, PlaybackFactory, Player, Quality};
+use crate::{Ask, Encoding, PlaybackConfig, PlaybackEvents, PlaybackFactory, Player};
 
 /// Priming frames at the head of an Apple AAC encode, before the first frame of music.
 ///
@@ -66,7 +66,6 @@ impl PlaybackFactory for Factory {
         engine::start(
             Apple {
                 client: self.client.clone(),
-                quality: config.quality,
                 shelf: config.vault.as_ref().map(|vault| vault.shelf("apple")),
             },
             config,
@@ -76,8 +75,6 @@ impl PlaybackFactory for Factory {
 
 struct Apple {
     client: AppleClient,
-    /// The level every track is asked for at.
-    quality: Quality,
     /// Where played tracks are kept, still encrypted the way Apple sent them.
     shelf: Option<Shelf>,
 }
@@ -106,13 +103,13 @@ impl Fetch for Apple {
     /// The length comes back beside the media rather than after it, because the tail trim that
     /// makes a join gapless needs it: the encode itself says nowhere how long the music is,
     /// only how long the file is.
-    async fn load(&self, id: &str) -> Result<Loaded> {
+    async fn load(&self, id: &str, ask: Ask) -> Result<Loaded> {
         let (prepared, details) = tokio::join!(
             stream::prepare(
                 self.client.http(),
                 id,
                 self.client.user_token(),
-                self.quality,
+                ask.quality,
                 self.shelf.as_ref(),
             ),
             self.client.playback_details(id),

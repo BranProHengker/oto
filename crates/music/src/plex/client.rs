@@ -378,6 +378,7 @@ impl PlexClient {
         Track {
             id: Some(item.rating_key),
             name: item.title,
+            subtitle_len: 0,
             playable: true,
             artists,
             album_artist,
@@ -916,7 +917,7 @@ impl MusicApi for PlexClient {
     /// the server's dashboard. Plex counts the listen itself through `played`.
     async fn report(&self, track_id: &str, report: Report, position: Duration) -> Result<()> {
         let state = match report {
-            Report::Playing => "playing",
+            Report::Playing | Report::Progress => "playing",
             Report::Paused => "paused",
             Report::Stopped => "stopped",
         };

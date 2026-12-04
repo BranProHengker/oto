@@ -12,6 +12,7 @@ use i18n::t;
 use state::{AppSettings, Playback, Sonora};
 use ui::{Scrubber, ScrubberState, clock, tabular};
 
+use crate::chrome::player_bar::LINE_DROP;
 use crate::shared::transport::{clock_ems, end_clock, fraction, moved};
 
 /// How thick the island's seek line draws at rest and wide open, as multiples of the usual track.
@@ -284,6 +285,9 @@ impl Render for Timeline {
             }
             None => (1., theme.foreground, 1., false),
         };
+        // The slim line stands just under the title and artist, so its hit area reaches no
+        // higher than the gap between them.
+        let above = self.spread.map(|_| theme.metrics.pad * LINE_DROP);
 
         div()
             .id("player-seek")
@@ -332,6 +336,7 @@ impl Render for Timeline {
                         )
                         .enabled(seekable)
                         .when_some(bubble, |this, (at, text)| this.bubble(at, text))
+                        .when_some(above, |this, above| this.reach_above(above))
                         .on_move(cx.listener(|this, fraction: &f32, _, cx| {
                             this.pending = Some(*fraction);
                             cx.notify();
@@ -344,7 +349,13 @@ impl Render for Timeline {
             .when(self.spread.is_none(), |this| this.child(closing(false)))
             .child(
                 canvas(
-                    |bounds, _, cx| cx.default_global::<SeekLine>().0 = Some(bounds.center().y),
+                    move |bounds, _, cx| {
+                        let line = match above {
+                            Some(above) => bounds.origin.y + above,
+                            None => bounds.center().y,
+                        };
+                        cx.default_global::<SeekLine>().0 = Some(line);
+                    },
                     |_, _, _, _| {},
                 )
                 .absolute()

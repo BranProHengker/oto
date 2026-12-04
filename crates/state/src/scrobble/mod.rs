@@ -5,17 +5,21 @@
 //! provider the track came from hears about it too, so a server such as Navidrome keeps its own
 //! play counts and now-playing list.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use futures::future::join_all;
 use gpui::{App, Context, Entity, SharedString, Task};
+use music::connect::Collection;
 use music::scrobble::{self, Account, KeyRefused, Link, Play, Secret, Service};
-use music::{MusicApi, Report, Track};
+use music::{Cause, MusicApi, Report, Stream, Track};
 use storage::Database;
 use tokio::sync::mpsc;
-use tokio::task::AbortHandle;
+use tokio::task::{AbortHandle, JoinHandle};
 
+use crate::devices::collection_of;
+use crate::live::ListenMode;
 use crate::playback::PlaybackEvent;
 use crate::{
     AppSettings, Io, Network, Outcome, Playback, PlaybackState, Reconnected, Session, Toast,
@@ -29,6 +33,11 @@ mod backlog;
 const FAILED: &str = "settings-scrobble-failed";
 /// What the settings row says when the service refused the API key while linking.
 const KEY_REFUSED: &str = "settings-scrobble-key-refused";
+/// How often a playing track's position is repeated to its provider, as Plex's own players do,
+/// so the server's playhead moves between a start, a pause, a seek and a stop.
+const BEAT: Duration = Duration::from_secs(10);
+/// A play cut short this close to the track's length counts as finished for provider stream logs.
+const NEAR_END: Duration = Duration::from_secs(5);
 
 /// One state report on its way to the provider that served the track.
 type Reported = (Arc<dyn MusicApi>, String, Report, Duration);
@@ -174,6 +183,14 @@ pub struct Scrobbling {
     reported: bool,
     /// Where the current track was last heard, for the report that says it stopped.
     position: Duration,
+    length: Duration,
+    began: Cause,
+    left: Cause,
+    context: Option<Collection>,
+    shuffle: bool,
+    /// When the provider last heard a report, so the next [`BEAT`] counts from a start, a pause
+    /// or a seek.
+    told: Instant,
     /// The queue that sends state reports one at a time. A segue puts a stop and the next start
     /// back to back, and the start has to land last or the server forgets the new track.
     reports: mpsc::UnboundedSender<Reported>,
@@ -209,7 +226,7 @@ impl Scrobbling {
         // whether a play has earned its listen is checked on every position report
         let ticks = playback.read(cx).ticks().clone();
         cx.observe(&ticks, |this, _, cx| this.tick(cx)).detach();
-        cx.on_app_quit(|this, _| this.quit()).detach();
+        cx.on_app_quit(|this, cx| this.quit(cx)).detach();
 
         let (verdicts, mut heard) = mpsc::unbounded_channel::<Verdict>();
         let hearing = cx.spawn(async move |this, cx| {
@@ -256,6 +273,12 @@ impl Scrobbling {
             since: None,
             reported: false,
             position: Duration::ZERO,
+            length: Duration::ZERO,
+            began: Cause::Listener,
+            left: Cause::Listener,
+            context: None,
+            shuffle: false,
+            told: Instant::now(),
             reports: send_reports(&io),
             _hearing: hearing,
             link: None,
@@ -460,20 +483,30 @@ impl Scrobbling {
     /// Starts a play and reports it to every live service. A pause and resume of the same track
     /// keeps the original start time, so the listen is timed from when it really began.
     fn begin(&mut self, cx: &mut Context<Self>) {
+        let playback = self.playback.read(cx);
+        let track = playback.track().cloned();
+        let position = playback.position();
         // a station's song is only what its note says, so no service hears of it, and the song
         // it took over from stops showing as playing
-        if self.playback.read(cx).listen_mode().live() {
+        if ListenMode::of(track.as_ref()).live() {
             if self.current.is_some() {
                 self.end(cx);
             }
             return;
         }
-        let playback = self.playback.read(cx);
-        let Some(track) = playback.track() else {
+        let Some(track) = track else {
             return;
         };
         let resumed = track.id.is_some() && self.current == track.id;
         if !resumed {
+            if self.current.is_some() {
+                self.stream(Cause::Skipped, cx);
+            }
+            let playback = self.playback.read(cx);
+            self.context = playback.origin(cx).cloned().and_then(|o| collection_of(&o));
+            self.shuffle = playback.shown_shuffle(cx).is_on();
+            self.began = self.left;
+            self.length = track.duration;
             self.current = track.id.clone();
             self.started = SystemTime::now();
             self.listened = Duration::ZERO;
@@ -483,8 +516,8 @@ impl Scrobbling {
                 row.sent = false;
             }
         }
-        self.play = played(track, self.started);
-        self.position = playback.position();
+        self.play = played(&track, self.started);
+        self.position = position;
         self.listening(true);
         self.report(Report::Playing, cx);
         self.show(cx);
@@ -507,8 +540,8 @@ impl Scrobbling {
     /// A track restored paused at launch was never reported, so it stays quiet until it plays.
     fn moved(&mut self, cx: &mut Context<Self>) {
         let playback = self.playback.read(cx);
-        let id = playback.track().and_then(|track| track.id.as_ref());
-        if self.current.is_none() || id != self.current.as_ref() {
+        let current = playback.track().and_then(|track| track.id.as_ref()) == self.current.as_ref();
+        if self.current.is_none() || !current {
             return;
         }
         let playing = *playback.state() == PlaybackState::Playing;
@@ -530,6 +563,9 @@ impl Scrobbling {
     /// already reset its position by the time the end arrives, and takes the status back from
     /// the services. The next track, if one follows, shows its own a moment later.
     fn end(&mut self, cx: &mut Context<Self>) {
+        if self.current.is_some() {
+            self.stream(Cause::Listener, cx);
+        }
         self.report(Report::Stopped, cx);
         self.play = None;
         self.current = None;
@@ -554,14 +590,47 @@ impl Scrobbling {
         }
     }
 
+    /// Hands the provider the current play as one finished stream. A play left within
+    /// [`NEAR_END`] of its end counts as played out, whatever moved playback on. The cause is
+    /// kept, since the next play begins with it. The returned task is the hand-over, for a quit
+    /// to wait on.
+    fn stream(&mut self, left: Cause, cx: &App) -> Option<JoinHandle<()>> {
+        let finished = !self.length.is_zero() && self.position + NEAR_END >= self.length;
+        self.left = match finished {
+            true => Cause::Finished,
+            false => left,
+        };
+        let (client, track_id) = self.provider(cx)?;
+        let stream = Stream {
+            track_id,
+            context: self.context.clone(),
+            started: self.started,
+            ended: SystemTime::now(),
+            played: self.time_listened(),
+            began: self.began,
+            stopped: self.left,
+            shuffle: self.shuffle,
+        };
+        Some(self.io.spawn(async move {
+            if let Err(error) = client.streamed(stream).await {
+                log::warn!("scrobble: cannot hand the stream to its provider: {error:#}");
+            }
+        }))
+    }
+
     /// How long the current play has actually played, the running stretch included.
     fn time_listened(&self) -> Duration {
         self.listened + self.since.map_or(Duration::ZERO, |since| since.elapsed())
     }
 
-    /// Takes back every status still shown, for the app to wait on as it quits. The wait is
-    /// short, so a slow service keeps the track until its status runs out by itself.
-    fn quit(&mut self) -> impl Future<Output = ()> + use<> {
+    /// Takes back every status still shown and hands the provider the play cut short, for the
+    /// app to wait on as it quits. The wait is short, so a slow service keeps the track until its
+    /// status runs out by itself.
+    fn quit(&mut self, cx: &App) -> impl Future<Output = ()> + use<> {
+        let streamed = match self.current.is_some() {
+            true => self.stream(Cause::Listener, cx),
+            false => None,
+        };
         let io = &self.io;
         let stopping: Vec<_> = self
             .rows
@@ -579,16 +648,17 @@ impl Scrobbling {
                     }
                 })
             })
+            .chain(streamed)
             .collect();
         async move {
             join_all(stopping).await;
         }
     }
 
-    /// Submits the play to every service that has not had it yet, once it has played long
-    /// enough.
+    /// Repeats the position to the provider every [`BEAT`] while the track plays, and submits
+    /// the play to every service that has not had it yet, once it has played long enough.
     fn tick(&mut self, cx: &mut Context<Self>) {
-        if self.play.is_none() {
+        if self.play.is_none() && self.current.is_none() {
             return;
         }
         let playback = self.playback.read(cx);
@@ -598,6 +668,9 @@ impl Scrobbling {
             self.position = playback.position();
         }
         self.listening(playing);
+        if playing && self.told.elapsed() >= BEAT {
+            self.report(Report::Progress, cx);
+        }
         let played = self.time_listened();
         let Some(play) = self.play.as_ref() else {
             return;
@@ -642,7 +715,8 @@ impl Scrobbling {
     }
 
     /// Sends the provider the current track's state at the last position heard.
-    fn report(&self, report: Report, cx: &App) {
+    fn report(&mut self, report: Report, cx: &App) {
+        self.told = Instant::now();
         let Some((client, id)) = self.provider(cx) else {
             return;
         };
@@ -710,18 +784,43 @@ fn played(track: &Track, at: SystemTime) -> Option<Play> {
     })
 }
 
-/// Starts the task that sends state reports in the order they were queued. It ends when the
-/// entity drops its sender.
+/// Starts the task that sends state reports in the order they were queued. Before each one goes
+/// out, a progress report that a newer one already overtook is dropped, so a slow server never
+/// holds a pause or a stop behind positions that are out of date. It ends when the entity drops
+/// its sender.
 fn send_reports(io: &Io) -> mpsc::UnboundedSender<Reported> {
     let (sender, mut queued) = mpsc::unbounded_channel::<Reported>();
     io.spawn(async move {
-        while let Some((client, id, report, position)) = queued.recv().await {
-            if let Err(error) = client.report(&id, report, position).await {
-                log::warn!("scrobble: cannot report the track to its provider: {error:#}");
+        let mut pending = VecDeque::new();
+        while let Some(first) = queued.recv().await {
+            pending.push_back(first);
+            loop {
+                while let Ok(next) = queued.try_recv() {
+                    pending.push_back(next);
+                }
+                drop_overtaken(&mut pending, |(_, _, report, _)| *report);
+                let Some((client, id, report, position)) = pending.pop_front() else {
+                    break;
+                };
+                if let Err(error) = client.report(&id, report, position).await {
+                    log::warn!("scrobble: cannot report the track to its provider: {error:#}");
+                }
             }
         }
     });
     sender
+}
+
+/// Drops every progress report that is not the last in `batch`, since a later report carries a
+/// newer position. Starts, pauses and stops stay, in their order.
+fn drop_overtaken<T>(batch: &mut VecDeque<T>, report: impl Fn(&T) -> Report) {
+    let last = batch.len().saturating_sub(1);
+    let mut index = 0;
+    batch.retain(|item| {
+        let keep = index == last || report(item) != Report::Progress;
+        index += 1;
+        keep
+    });
 }
 
 /// Starts the task that tells one service what plays, one call at a time and in the order they

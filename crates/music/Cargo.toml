@@ -33,6 +33,7 @@ librespot-playback.workspace = true
 librespot-protocol.workspace = true
 lofty.workspace = true
 kakasi.workspace = true
+pinyin.workspace = true
 log.workspace = true
 md-5.workspace = true
 oauth2.workspace = true

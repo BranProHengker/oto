@@ -5,11 +5,11 @@ use gpui::prelude::*;
 use gpui::{AnyElement, App, SharedString, Window, div, px};
 use gpui::{
     AnyView, Context, Entity, EventEmitter, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Render,
+    MouseUpEvent, Pixels, Rems, Render,
 };
 use ui::TrafficLightControls;
 use ui::WindowControls;
-use ui::{ActiveTheme as _, Badge, Button, MenuItem, Picker, Popovers, Spin};
+use ui::{ActiveTheme as _, Badge, Button, MenuItem, Picker, Popovers, Slots, Spin};
 
 use crate::chrome::SidebarRight;
 use crate::chrome::downloads::DownloadsButton;
@@ -22,6 +22,8 @@ use state::{AppSettings, Sonora};
 const SYSTEM_ZOOMS: bool = cfg!(target_os = "windows");
 /// The rule between the current screen's controls and the account and sidebar segment.
 const SEGMENT_RULE: Pixels = px(1.);
+/// The room between the back, forward and refresh buttons.
+const HISTORY_GAP: Rems = Rems(0.25);
 
 /// Tells whether the page a refresh reloaded is still waiting for its data.
 pub(crate) type Busy = Box<dyn Fn(&App) -> bool>;
@@ -85,6 +87,8 @@ pub(crate) struct TitleBar {
     busy: Option<Busy>,
     /// The refresh icon's turn, which springs back to rest once `busy` is gone.
     spin: Spin,
+    /// The place of the refresh button, which grows and folds as pages that reload come and go.
+    slots: Slots,
     downloads: Entity<DownloadsButton>,
     /// The account menu's group, so it closes when another of the bar's menus opens.
     popovers: Popovers,
@@ -112,6 +116,7 @@ impl TitleBar {
             grabbed: false,
             busy: None,
             spin: Spin::default(),
+            slots: Slots::new(HISTORY_GAP),
             downloads: cx.new(DownloadsButton::new),
             popovers: Popovers::default(),
         }
@@ -146,6 +151,23 @@ impl TitleBar {
         let refreshes = navigation.current().refreshes();
         let back = self.navigation.clone();
         let forward = self.navigation.clone();
+        let refresh = self.slots.slot(
+            "history-refresh",
+            refreshes,
+            Button::new("history-refresh")
+                .ghost()
+                .icon("icons/refresh-cw.svg")
+                .turned(turn)
+                .tooltip("app-refresh")
+                .size_8()
+                .px_0()
+                .hover(move |style| style.bg(hover))
+                .active(move |style| style.bg(hover))
+                .on_click(|_, window, cx| window.dispatch_action(Box::new(Refresh), cx)),
+            window,
+            cx,
+        );
+        self.slots.settle();
 
         div()
             .id("titlebar-history")
@@ -154,7 +176,7 @@ impl TitleBar {
             .flex()
             .flex_none()
             .items_center()
-            .gap_1()
+            .gap(HISTORY_GAP)
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
@@ -191,20 +213,7 @@ impl TitleBar {
                         forward.update(cx, |navigation, cx| navigation.forward(cx))
                     }),
             )
-            .when(refreshes, |history| {
-                history.child(
-                    Button::new("history-refresh")
-                        .ghost()
-                        .icon("icons/refresh-cw.svg")
-                        .turned(turn)
-                        .tooltip("app-refresh")
-                        .size_8()
-                        .px_0()
-                        .hover(move |style| style.bg(hover))
-                        .active(move |style| style.bg(hover))
-                        .on_click(|_, window, cx| window.dispatch_action(Box::new(Refresh), cx)),
-                )
-            })
+            .children(refresh)
     }
 
     fn lyrics_toggle(&self, open: bool, cx: &mut Context<Self>) -> impl IntoElement {
@@ -303,7 +312,6 @@ impl TitleBar {
                     .name(t!("tool-account"))
                     .width(Picker::REGULAR)
                     .items(account_items())
-                    .hold_items(account_items())
                     .item(MenuItem::separator("account-services"))
                     .item(
                         MenuItem::new("account-manage", t!("account-manage"))

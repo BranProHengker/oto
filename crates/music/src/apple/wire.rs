@@ -186,6 +186,7 @@ pub struct Attributes<'a> {
     pub is_public: Leaf<'a>,
     /// Only whether it is there matters: every real genre has a parent.
     pub parent_id: Leaf<'a>,
+    pub in_favorites: Leaf<'a>,
     pub personal_rating: Leaf<'a>,
     /// What a recommendation group is, such as `recently-played`.
     pub kind: Leaf<'a>,
@@ -1299,6 +1300,7 @@ fn song_as(value: &Resource, id: String, root: &str) -> Option<Track> {
     Some(Track {
         id: Some(id),
         name: text(&attributes.name)?,
+        subtitle_len: 0,
         // Without play parameters a song is listed but not streamable here.
         playable: attributes.play_params.is_some(),
         artists: text(&attributes.artist_name).unwrap_or_default(),

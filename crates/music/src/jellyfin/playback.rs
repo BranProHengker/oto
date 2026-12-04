@@ -18,7 +18,7 @@ use crate::jellyfin::client::{Details, JellyfinClient};
 use crate::mp4::{Input, Prepared, Remote};
 use crate::stream::{Plain, Stream};
 use crate::vault::{Recording, Shelf};
-use crate::{Encoding, PlaybackConfig, PlaybackEvents, PlaybackFactory, Player, Transcode};
+use crate::{Ask, Encoding, PlaybackConfig, PlaybackEvents, PlaybackFactory, Player, Transcode};
 
 /// How long playback lets the server take to say a track's length and loudness.
 const DETAILS_PATIENCE: Duration = Duration::from_secs(5);
@@ -29,6 +29,7 @@ pub struct Loaded {
     stream: Stream,
     details: Details,
     prepared: Prepared,
+    original: bool,
 }
 
 pub struct Factory {
@@ -46,7 +47,6 @@ impl PlaybackFactory for Factory {
         engine::start(
             Jellyfin {
                 client: self.client.clone(),
-                transcode: config.transcode,
                 shelf: config.vault.as_ref().map(|vault| {
                     vault
                         .shelf("jellyfin")
@@ -61,7 +61,6 @@ impl PlaybackFactory for Factory {
 
 struct Jellyfin {
     client: JellyfinClient,
-    transcode: Transcode,
     /// Where played tracks are kept, so playing one again needs nothing from the server.
     shelf: Option<Shelf>,
 }
@@ -90,13 +89,17 @@ impl From<Details> for Facts {
 impl Jellyfin {
     /// What tells two kept copies of one track id apart: the server it came from and the
     /// conversion it was asked for.
-    fn variant(&self) -> String {
-        format!("{}|{:?}", self.client.identity(), self.transcode)
+    fn variant(&self, transcode: Transcode) -> String {
+        format!("{}|{:?}", self.client.identity(), transcode)
     }
 
     /// The track from the vault, when it was kept from this server in this format.
-    async fn recall(&self, id: &str) -> Option<Loaded> {
-        let kept = self.shelf.as_ref()?.find(id, &self.variant()).await?;
+    async fn recall(&self, id: &str, transcode: Transcode) -> Option<Loaded> {
+        let kept = self
+            .shelf
+            .as_ref()?
+            .find(id, &self.variant(transcode))
+            .await?;
         let facts = serde_json::from_slice::<Option<Facts>>(&kept.facts)
             .inspect_err(|error| {
                 log::warn!("playback: the kept facts of {id} do not read: {error}")
@@ -126,6 +129,7 @@ impl Jellyfin {
             stream,
             details,
             prepared,
+            original: transcode == Transcode::default(),
         })
     }
 
@@ -135,11 +139,6 @@ impl Jellyfin {
         tokio::time::timeout(DETAILS_PATIENCE, self.client.details(id))
             .await
             .unwrap_or_default()
-    }
-
-    /// Whether the server sends the file as it is, rather than converting it.
-    fn original(&self) -> bool {
-        self.transcode == Transcode::default()
     }
 }
 
@@ -159,14 +158,14 @@ impl Fetch for Jellyfin {
     /// Opens the stream and asks for the length and loudness at the same time, so neither round
     /// trip waits on the other. An MP4 file whose index sits at its end fetches that index by
     /// a range request before the rest arrives. A kept track asks the server nothing.
-    async fn load(&self, id: &str) -> Result<Loaded> {
-        if let Some(loaded) = self.recall(id).await {
+    async fn load(&self, id: &str, ask: Ask) -> Result<Loaded> {
+        if let Some(loaded) = self.recall(id, ask.transcode).await {
             return Ok(loaded);
         }
         let told = Arc::new(OnceLock::new());
         let (stream, details) = tokio::join!(
             async {
-                let response = self.client.open_stream(id, self.transcode).await?;
+                let response = self.client.open_stream(id, ask.transcode).await?;
                 let total = response.content_length();
                 let remote = Remote::new(&response)
                     .map(|remote| remote.authorized(self.client.server(), &self.client.header));
@@ -177,7 +176,7 @@ impl Fetch for Jellyfin {
                             let facts = told.get().cloned().map(Facts::from);
                             serde_json::to_vec(&facts).ok()
                         };
-                        shelf.keep(id, &self.variant(), facts, response)
+                        shelf.keep(id, &self.variant(ask.transcode), facts, response)
                     }
                     None => Recording::through(response),
                 };
@@ -200,6 +199,7 @@ impl Fetch for Jellyfin {
             stream,
             details,
             prepared,
+            original: ask.transcode == Transcode::default(),
         })
     }
 
@@ -218,7 +218,7 @@ impl Fetch for Jellyfin {
     /// The file's own encoding. A converted stream is whatever the conversion made, which the
     /// server does not describe, so it reports none.
     fn encoding(&self, loaded: &Loaded) -> Option<Encoding> {
-        self.original().then_some(loaded.details.encoding).flatten()
+        loaded.original.then_some(loaded.details.encoding).flatten()
     }
 
     fn gated(&self, error: &anyhow::Error) -> bool {

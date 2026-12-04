@@ -508,6 +508,7 @@ mod tests {
         Track {
             id: Some(format!("track-{index}")),
             name: format!("Track {index}"),
+            subtitle_len: 0,
             playable,
             artists: format!("Artist {artist}"),
             artist_refs: vec![ArtistRef {

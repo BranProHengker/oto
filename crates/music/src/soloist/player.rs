@@ -169,9 +169,9 @@ impl PlaybackEvents for Events {
 /// track does not wait for it to sign in.
 pub(crate) fn start(config: &PlaybackConfig) -> (Engine, Events) {
     let setup = Setup {
-        normalise: config.normalisation,
-        gapless: config.gapless,
-        quality: config.quality,
+        normalise: config.tuning.normalisation,
+        gapless: config.tuning.gapless,
+        quality: config.tuning.ask.quality,
         interval: config.position_interval,
     };
     begin(setup, percent(config.gain))

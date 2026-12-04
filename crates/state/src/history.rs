@@ -194,6 +194,7 @@ impl Store {
                 Ok(Track {
                     id: Some(row.get(0)?),
                     name: row.get(2)?,
+                    subtitle_len: 0,
                     playable: row.get(3)?,
                     artists: row.get(4)?,
                     artist_refs,

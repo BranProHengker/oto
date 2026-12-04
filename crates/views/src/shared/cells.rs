@@ -6,8 +6,8 @@ use std::time::Duration;
 use gpui::accesskit::Role;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Context, Div, ElementId, Entity, Hsla, MouseButton, Pixels, SharedString,
-    Stateful, Task, Window, div, px, svg,
+    AnyElement, App, Context, Div, ElementId, Entity, HighlightStyle, Hsla, MouseButton, Pixels,
+    SharedString, Stateful, StyledText, Task, Window, div, px, svg,
 };
 use i18n::t;
 use music::{ArtistRef, Contributor};
@@ -446,9 +446,13 @@ pub(crate) fn count(value: u64) -> SharedString {
     SharedString::from(grouped)
 }
 
+/// A track's title with its badges. `subtitle` is the byte offset where a subtitle starts in
+/// `value` and the style it is drawn in.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn title<F>(
     cell: &Cell<F>,
     value: impl Into<SharedString>,
+    subtitle: Option<(usize, HighlightStyle)>,
     color: Option<Hsla>,
     explicit: Option<SharedString>,
     press: Option<Tap>,
@@ -466,7 +470,14 @@ pub(crate) fn title<F>(
         .min_w_0()
         .truncate()
         .tails()
-        .child(value)
+        .child(
+            match subtitle.filter(|(at, _)| value.is_char_boundary(*at)) {
+                Some((at, faint)) => {
+                    StyledText::new(value.clone()).with_highlights([(at..value.len(), faint)])
+                }
+                None => StyledText::new(value),
+            },
+        )
         .when_some(press, |this, press| {
             this.cursor_pointer()
                 .hover(|style| style.underline())

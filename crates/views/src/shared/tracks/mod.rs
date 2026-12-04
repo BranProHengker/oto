@@ -4,6 +4,7 @@ mod sort;
 
 use i18n::t;
 use std::cell::RefCell;
+use std::hash::{BuildHasher as _, RandomState};
 use std::rc::Rc;
 use ui::{ActiveTheme as _, Filter, FilterChange, FlagAxis, RangeAxis, Unit};
 
@@ -12,8 +13,8 @@ use gpui::accesskit::Role;
 use gpui::prelude::FluentBuilder as _;
 use gpui::prelude::StatefulInteractiveElement as _;
 use gpui::{
-    AnyElement, App, Context, ElementId, Entity, Hsla, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, SharedString, Styled as _, WeakEntity, div,
+    AnyElement, App, Context, ElementId, Entity, HighlightStyle, Hsla, InteractiveElement as _,
+    IntoElement as _, ParentElement as _, SharedString, Styled as _, WeakEntity, div,
 };
 use music::{Arrival, Track};
 use router::Destination;
@@ -195,6 +196,9 @@ pub(crate) struct TrackSource {
     table: Option<WeakEntity<TableState<TrackSource>>>,
     sieve: TrackSieve,
     spread: RefCell<Option<Spread>>,
+    /// Keys the Random sort, so the shuffle holds still until the page is opened again or
+    /// refreshed.
+    seed: RandomState,
 }
 
 struct Spread {
@@ -220,6 +224,11 @@ fn disc(track: &Track) -> u32 {
 }
 
 impl TrackSource {
+    /// Deals the Random sort a new order, which the next rebuild of the table puts on screen.
+    pub(crate) fn reshuffle(&mut self) {
+        self.seed = RandomState::new();
+    }
+
     pub(crate) fn new(
         columns: &'static [ColumnSpec<TrackField>],
         provider: impl Tracks,
@@ -243,6 +252,7 @@ impl TrackSource {
             table: None,
             sieve: TrackSieve::default(),
             spread: RefCell::new(None),
+            seed: RandomState::new(),
         }
     }
 
@@ -508,11 +518,26 @@ impl TrackSource {
         cell: &Cell<TrackField>,
         track: &Track,
         color: Option<Hsla>,
+        detail: Hsla,
         cx: &App,
     ) -> AnyElement {
+        let (title, subtitle) = track.title_parts();
+        // gpui blends a highlight's color over the title's, so a title that is already dimmed,
+        // as on a row that cannot play, fades its subtitle instead
+        let faint = match color {
+            Some(_) => HighlightStyle {
+                fade_out: Some(0.5),
+                ..HighlightStyle::default()
+            },
+            None => HighlightStyle {
+                color: Some(detail),
+                ..HighlightStyle::default()
+            },
+        };
         cells::title(
             cell,
             track.name.clone(),
+            (!subtitle.is_empty()).then_some((title.len(), faint)),
             color,
             track.explicit.then(|| t!("song-explicit")),
             None,
@@ -622,6 +647,9 @@ impl TableSource for TrackSource {
         if field == TrackField::AddedAt && self.provider.arrival(cx).is_some() {
             return false;
         }
+        if field == TrackField::Random {
+            return false;
+        }
         if field == TrackField::LikedAt {
             return self
                 .is_liked
@@ -647,9 +675,14 @@ impl TableSource for TrackSource {
         }
     }
 
+    fn directed(&self, field: TrackField) -> bool {
+        field != TrackField::Random
+    }
+
     /// A list that comes in the order it was added sorts by Date added through that order.
     fn sorts_by(&self, field: TrackField, cx: &App) -> bool {
         match field {
+            TrackField::Random => true,
             TrackField::AddedAt if self.provider.arrival(cx).is_some() => true,
             _ => self.populated(field, cx),
         }
@@ -820,7 +853,7 @@ impl TableSource for TrackSource {
 
         match cell.field {
             TrackField::Cover => cells::artwork(&cell, track.cover.clone()),
-            TrackField::Title => self.title_cell(&cell, track, title, cx),
+            TrackField::Title => self.title_cell(&cell, track, title, detail, cx),
             TrackField::Artists => self.artist_cell(&cell, track, detail),
             TrackField::Album => self.album_cell(&cell, track, detail),
             TrackField::Genre => cells::dim(&cell, track.tags.join(", "), detail),
@@ -846,7 +879,7 @@ impl TableSource for TrackSource {
                 detail,
             ),
             TrackField::Duration => cells::length(&cell, track.duration, detail),
-            TrackField::Index => cells::blank(&cell),
+            TrackField::Index | TrackField::Random => cells::blank(&cell),
         }
     }
 
@@ -916,6 +949,14 @@ impl TableSource for TrackSource {
                     .get(row)
                     .and_then(|track| self.provider.added_at(track, cx))
             }),
+            (TrackField::Random, _) => {
+                // a track with no id has nothing steady to hash, so its row stands in for one
+                rows.sort_by_cached_key(|&row| {
+                    let id = tracks.get(row).map(|track| &track.id);
+                    self.seed
+                        .hash_one((id, id.is_some_and(Option::is_none).then_some(row)))
+                })
+            }
             (TrackField::LikedAt, _) => sort::ranked(rows, direction, |row| {
                 tracks.get(row).and_then(|track| self.liked_at(track, cx))
             }),

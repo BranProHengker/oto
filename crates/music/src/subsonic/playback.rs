@@ -17,7 +17,7 @@ use crate::mp4::{Input, Prepared, Remote};
 use crate::stream::{Plain, Stream};
 use crate::subsonic::client::{Details, SubsonicClient};
 use crate::vault::{Recording, Shelf};
-use crate::{PlaybackConfig, PlaybackEvents, PlaybackFactory, Player, Transcode};
+use crate::{Ask, PlaybackConfig, PlaybackEvents, PlaybackFactory, Player, Transcode};
 
 /// A track downloading, and what the server says about its length and loudness.
 #[derive(Clone)]
@@ -42,7 +42,6 @@ impl PlaybackFactory for Factory {
         engine::start(
             Subsonic {
                 client: self.client.clone(),
-                transcode: config.transcode,
                 shelf: config.vault.as_ref().map(|vault| {
                     vault
                         .shelf("subsonic")
@@ -57,7 +56,6 @@ impl PlaybackFactory for Factory {
 
 struct Subsonic {
     client: SubsonicClient,
-    transcode: Transcode,
     /// Where played tracks are kept, so playing one again needs nothing from the server.
     shelf: Option<Shelf>,
 }
@@ -83,13 +81,17 @@ impl From<Details> for Facts {
 impl Subsonic {
     /// What tells two kept copies of one track id apart: the server it came from and the
     /// conversion it was asked for.
-    fn variant(&self) -> String {
-        format!("{}|{:?}", self.client.identity(), self.transcode)
+    fn variant(&self, transcode: Transcode) -> String {
+        format!("{}|{transcode:?}", self.client.identity())
     }
 
     /// The track from the vault, when it was kept from this server in this format.
-    async fn recall(&self, id: &str) -> Option<Loaded> {
-        let kept = self.shelf.as_ref()?.find(id, &self.variant()).await?;
+    async fn recall(&self, id: &str, transcode: Transcode) -> Option<Loaded> {
+        let kept = self
+            .shelf
+            .as_ref()?
+            .find(id, &self.variant(transcode))
+            .await?;
         let facts = serde_json::from_slice::<Option<Facts>>(&kept.facts)
             .inspect_err(|error| {
                 log::warn!("playback: the kept facts of {id} do not read: {error}")
@@ -134,14 +136,14 @@ impl Fetch for Subsonic {
     /// Opens the stream and asks for the length and loudness at the same time, so neither round
     /// trip waits on the other. The preroll usually covers the lookup entirely. A kept track
     /// asks the server nothing.
-    async fn load(&self, id: &str) -> Result<Loaded> {
-        if let Some(loaded) = self.recall(id).await {
+    async fn load(&self, id: &str, ask: Ask) -> Result<Loaded> {
+        if let Some(loaded) = self.recall(id, ask.transcode).await {
             return Ok(loaded);
         }
         let told = Arc::new(OnceLock::new());
         let (stream, details) = tokio::join!(
             async {
-                let response = self.client.open_stream(id, self.transcode).await?;
+                let response = self.client.open_stream(id, ask.transcode).await?;
                 let total = response.content_length();
                 let remote = Remote::new(&response);
                 let body = match &self.shelf {
@@ -151,7 +153,7 @@ impl Fetch for Subsonic {
                             let facts = told.get().cloned().map(Facts::from);
                             serde_json::to_vec(&facts).ok()
                         };
-                        shelf.keep(id, &self.variant(), facts, response)
+                        shelf.keep(id, &self.variant(ask.transcode), facts, response)
                     }
                     None => Recording::through(response),
                 };

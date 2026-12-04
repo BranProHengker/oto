@@ -22,7 +22,7 @@ use crate::aac::Aac;
 use crate::engine::{self, Fetch, Loudness};
 use crate::radio::{self, Icy, Tuned};
 use crate::stream::Reader;
-use crate::{Encoding, IdKind, PlaybackConfig, PlaybackEvents, PlaybackFactory, Player};
+use crate::{Ask, Encoding, IdKind, PlaybackConfig, PlaybackEvents, PlaybackFactory, Player};
 
 /// A file that opened and decodes, how long the decoder says it is, and the ReplayGain its tags
 /// carry. A station tuned in to has its stream instead, and no length or loudness.
@@ -56,7 +56,7 @@ impl Fetch for Local {
 
     /// Opens the file off the engine's runtime to check it decodes, and reads its length, its
     /// ReplayGain and its encoding while it is there. A station is tuned in to instead.
-    async fn load(&self, id: &str) -> Result<Loaded> {
+    async fn load(&self, id: &str, _ask: Ask) -> Result<Loaded> {
         if let IdKind::Station { address } = IdKind::of(id) {
             let tuned = radio::tune(address).await?;
             log::debug!("playback: tuned in to a radio station");

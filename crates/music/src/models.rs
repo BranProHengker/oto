@@ -77,6 +77,10 @@ pub struct Credit {
 pub struct Track {
     pub id: Option<String>,
     pub name: String,
+    /// How many bytes at the end of `name` are a subtitle the provider keeps apart from the
+    /// title, such as a version in brackets, so a list can draw it fainter. Set it through
+    /// `mark_subtitle`. Zero when there is none.
+    pub subtitle_len: u16,
     pub playable: bool,
     pub artists: String,
     pub artist_refs: Vec<ArtistRef>,
@@ -129,6 +133,14 @@ impl RadioStation {
             playable: true,
             ..Track::default()
         }
+    }
+
+    /// The host of the station's website, or of its stream when it names no website.
+    pub fn caption(&self) -> Option<&str> {
+        self.homepage
+            .as_deref()
+            .and_then(crate::stations::host)
+            .or_else(|| crate::stations::host(&self.address))
     }
 }
 
@@ -263,6 +275,45 @@ impl Album {
             .map(String::as_str)
             .filter(|line| !line.to_lowercase().contains(NO_LABEL))
             .collect()
+    }
+
+    /// True when this album credits at least one artist `other` credits. Two credits with
+    /// ids match by id, and a credit without one matches by name, ignoring case.
+    pub fn shares_artist(&self, other: &Album) -> bool {
+        self.artist_refs.iter().any(|mine| {
+            other
+                .artist_refs
+                .iter()
+                .any(|theirs| match (&mine.id, &theirs.id) {
+                    (Some(mine), Some(theirs)) => mine == theirs,
+                    _ => !mine.name.is_empty() && mine.name.eq_ignore_ascii_case(&theirs.name),
+                })
+        })
+    }
+}
+
+impl Track {
+    /// The name split into the title and its subtitle, with the space between them left on the
+    /// title. The subtitle is empty when there is none.
+    pub fn title_parts(&self) -> (&str, &str) {
+        let at = self.name.len().saturating_sub(self.subtitle_len.into());
+        match self.subtitle_len > 0 && at > 0 && self.name.is_char_boundary(at) {
+            true => self.name.split_at(at),
+            false => (&self.name, ""),
+        }
+    }
+
+    /// Marks `subtitle` as the subtitle of the name. It is left unmarked unless the name ends
+    /// with it after a space and some title comes before it.
+    pub fn mark_subtitle(&mut self, subtitle: &str) {
+        let fits = !subtitle.trim().is_empty()
+            && self.name.strip_suffix(subtitle).is_some_and(|title| {
+                title.ends_with(char::is_whitespace) && !title.trim().is_empty()
+            });
+        self.subtitle_len = match fits {
+            true => u16::try_from(subtitle.len()).unwrap_or(0),
+            false => 0,
+        };
     }
 }
 
@@ -516,8 +567,10 @@ impl Default for Lyrics {
 }
 
 impl Lyrics {
+    /// Plain unsynced lyrics, with a romanization for each line whose script has one. An LRC header
+    /// left in the text is dropped.
     pub fn plain(text: impl Into<String>) -> Self {
-        let text = text.into();
+        let text = crate::lyrics::lrc::untagged(&text.into());
         let romanized = crate::lyrics::romanize::plain(&text);
         Self::Plain { text, romanized }
     }

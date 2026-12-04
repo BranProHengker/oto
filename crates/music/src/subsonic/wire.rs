@@ -53,6 +53,7 @@ pub fn track(song: Child, cover: Option<String>) -> Track {
     Track {
         id: Some(song.id.clone()),
         name: song.title,
+        subtitle_len: 0,
         playable: !song.is_video.unwrap_or(false),
         artists,
         artist_refs,

@@ -3,7 +3,7 @@ pub mod apple;
 pub mod artwork;
 mod audio;
 pub mod binimum;
-mod calendar;
+pub mod calendar;
 pub mod connect;
 pub mod cover;
 pub mod credentials;
@@ -56,7 +56,7 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::Result;
 use async_trait::async_trait;
-use jiff::fmt::temporal::DateTimeParser;
+use jiff::{civil::Date, fmt::temporal::DateTimeParser};
 
 pub use audio::Meter;
 pub use equalizer::Equalizer;
@@ -183,8 +183,38 @@ pub enum MediaKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Report {
     Playing,
+    /// Still playing, repeated every few seconds so the server's playhead keeps moving between
+    /// events. A server that moves the position on by itself ignores it.
+    Progress,
     Paused,
     Stopped,
+}
+
+/// Why a stretch of playback began or ended, as `MusicApi::streamed` reports it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cause {
+    /// The listener started it, or stopped it before the track ran out.
+    Listener,
+    /// The track before it played to its end, or this one did.
+    Finished,
+    /// The listener moved on to another track.
+    Skipped,
+}
+
+/// One track playing from the moment it started until playback left it. A pause or a seek in the
+/// middle stays inside the same stream.
+#[derive(Clone, Debug)]
+pub struct Stream {
+    pub track_id: String,
+    /// The collection the track was queued from, when the device network has a name for it.
+    pub context: Option<connect::Collection>,
+    pub started: SystemTime,
+    pub ended: SystemTime,
+    /// How long it actually played. Pauses and the distance a seek jumped are not counted.
+    pub played: Duration,
+    pub began: Cause,
+    pub stopped: Cause,
+    pub shuffle: bool,
 }
 
 #[async_trait]
@@ -213,6 +243,12 @@ pub trait MusicApi: Send + Sync {
     }
 
     fn share_url(&self, kind: MediaKind, id: &str) -> Option<String>;
+
+    /// Asks the provider's server to make a public share link for `id` when it has no static
+    /// web address, returning the link ready to copy. Only providers with `server_shares` answer.
+    async fn server_share(&self, _kind: MediaKind, _id: &str) -> Result<String> {
+        anyhow::bail!("server sharing is not supported")
+    }
     async fn profile(&self) -> Result<UserProfile>;
 
     async fn user(&self, _user_id: &str) -> Result<UserDetail> {
@@ -234,6 +270,17 @@ pub trait MusicApi: Send + Sync {
         Ok(ArtistCatalogue::default())
     }
 
+    /// The releases of several followed artists from `since` onwards, one answer per id in order,
+    /// each flagged when older releases were left unread. Appearances are read only when
+    /// `appearances` asks for them. An answer may still hold releases older than `since`.
+    async fn releases_since(
+        &self,
+        _artist_ids: &[String],
+        _since: Date,
+        _appearances: bool,
+    ) -> Result<Vec<Result<(ArtistCatalogue, bool)>>> {
+        anyhow::bail!("new releases are not supported")
+    }
     /// The artist's songs for playback, with popular tracks first when available.
     /// Providers extend the overview's tracks with their ranked catalogue or release order.
     async fn artist_tracks(&self, artist_id: &str) -> Result<Vec<Track>> {
@@ -298,6 +345,13 @@ pub trait MusicApi: Send + Sync {
     /// own side. `playlist_id` names the playlist it came from, when there is one. A provider
     /// that keeps no history keeps the default and makes no request.
     async fn report_play(&self, _track_id: &str, _playlist_id: Option<&str>) -> Result<()> {
+        Ok(())
+    }
+
+    /// Hands over one finished stretch of playback, for a provider that counts plays from what
+    /// its own players say they streamed. It is sent once for every track the engine leaves,
+    /// however short. A provider that counts plays some other way keeps the default.
+    async fn streamed(&self, _stream: Stream) -> Result<()> {
         Ok(())
     }
 
@@ -594,14 +648,11 @@ pub trait LyricsProvider: Send + Sync {
 /// reading it, so a change reaches the output without a restart.
 #[derive(Clone, Debug)]
 pub struct PlaybackConfig {
-    pub normalisation: bool,
-    pub gapless: bool,
+    pub tuning: Tuning,
     pub crossfade: Duration,
     pub position_interval: Duration,
     pub gain: f32,
     pub equalizer: Equalizer,
-    pub transcode: Transcode,
-    pub quality: Quality,
     /// Shared like `equalizer`: every output the engine opens reports its loudest sample here.
     pub meter: Meter,
     /// Shared like `equalizer`: every output the engine opens lets it hear the music ahead of the
@@ -609,6 +660,23 @@ pub struct PlaybackConfig {
     pub analyzer: Analyzer,
     /// Where tracks are kept, the downloads and, while caching is on, the ones that played.
     pub vault: Option<Arc<vault::Vault>>,
+}
+
+/// The settings a running player can take without being rebuilt, through [`Player::retune`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Tuning {
+    pub normalisation: bool,
+    /// Only Soloist reads this. Oto's own engine joins whatever track the app lines up.
+    pub gapless: bool,
+    pub ask: Ask,
+}
+
+/// What a track is fetched at. The engine hands it to every fetch, so a change reaches the
+/// next track fetched and leaves the ones already fetched as they are.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Ask {
+    pub quality: Quality,
+    pub transcode: Transcode,
 }
 
 /// How good a stream to ask a streaming service for. Each provider lists the levels it serves in
@@ -916,6 +984,13 @@ pub trait Player: Send + Sync {
     fn set_gain(&self, gain: f32);
     fn set_crossfade(&self, _crossfade: Duration) {}
 
+    /// Applies changed settings to the running player. A change of `ask` reaches only what is
+    /// fetched next, so the caller reloads the current track. A player that reads its settings
+    /// only as it starts returns false, and the caller rebuilds it.
+    fn retune(&self, _tuning: Tuning) -> bool {
+        false
+    }
+
     fn spectrum(&self) -> Option<Spectrum> {
         None
     }
@@ -995,6 +1070,12 @@ pub trait PlaybackFactory: Send + Sync {
     fn qualities(&self) -> Option<&'static [Offer]> {
         None
     }
+
+    /// Whether the next engine can download, on top of what the provider signed in with. A
+    /// provider with a second way to play that keeps no downloads answers no while it is in use.
+    fn downloads(&self) -> bool {
+        true
+    }
 }
 
 /// What a provider's library is made of. It decides which `MusicApi` methods fill the library
@@ -1052,6 +1133,8 @@ pub enum Catalog {
 pub struct Capabilities {
     /// The listener can follow and unfollow an artist.
     pub follow_artists: bool,
+    /// The provider can list new releases from the listener's followed artists.
+    pub new_releases: bool,
     /// A track can seed a station, which is what fills the queue behind it.
     pub radio: bool,
     /// The collections the provider builds a radio from itself, through
@@ -1105,15 +1188,18 @@ pub struct Capabilities {
     /// A playlist can be made public or private. A service whose playlists have no such setting
     /// leaves this off, and the menu item that changes it is never shown.
     pub playlist_visibility: bool,
+    /// The server can create public share links on request, as Navidrome does.
+    pub server_shares: bool,
 }
 
 impl Capabilities {
     /// What a full streaming service offers. Pins of the provider's own are not among them,
     /// since only Spotify and Apple Music keep any. Converting on request is not either, since
-    /// only Subsonic does it. Playlist covers, order, smart playlists and radio stations are
-    /// left for each provider to turn on.
+    /// only Subsonic does it. Playlist covers, order, smart playlists, radio stations and
+    /// server shares are left for each provider to turn on.
     pub const ALL: Self = Self {
         follow_artists: true,
+        new_releases: false,
         radio: true,
         collection_radio: &[],
         playcounts: true,
@@ -1131,11 +1217,13 @@ impl Capabilities {
         song_arrival: None,
         playlist_arrival: None,
         playlist_visibility: true,
+        server_shares: false,
     };
 
     /// Nothing beyond listing and playing.
     pub const NONE: Self = Self {
         follow_artists: false,
+        new_releases: false,
         radio: false,
         collection_radio: &[],
         playcounts: false,
@@ -1153,6 +1241,7 @@ impl Capabilities {
         song_arrival: None,
         playlist_arrival: None,
         playlist_visibility: false,
+        server_shares: false,
     };
 }
 

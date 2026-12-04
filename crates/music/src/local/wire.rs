@@ -671,6 +671,7 @@ pub fn track_from_file(
         track: Track {
             id: Some(track_id(path)),
             name,
+            subtitle_len: 0,
             playable: is_playable(path),
             artists: artist.clone(),
             artist_refs: track_artist_refs,

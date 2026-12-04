@@ -9,9 +9,9 @@ use storage::Database;
 use crate::cover::{self, CoverLimits};
 use crate::order;
 use crate::{
-    Album, AlbumCatalogue, AlbumDetail, Artist, ArtistProfile, GenreItem, GenreSection, HomeFeed,
-    ImportedPlaylist, MediaKind, MusicApi, Playlist, PlaylistDetail, SUGGESTIONS, SavedArtist,
-    Track, TrackTags, UserProfile, distinct_covers,
+    Album, AlbumCatalogue, AlbumDetail, Artist, ArtistCatalogue, ArtistProfile, GenreItem,
+    GenreSection, HomeFeed, ImportedPlaylist, MediaKind, MusicApi, Playlist, PlaylistDetail,
+    SavedArtist, Track, TrackTags, UserProfile, distinct_covers,
 };
 
 use super::index::Index;
@@ -289,6 +289,33 @@ impl MusicApi for LocalClient {
                 })
                 .cloned()
                 .collect(),
+        })
+    }
+
+    /// The albums the artist only appears on: a track of theirs sits on it, but the album is
+    /// credited to someone else. Newest first.
+    async fn artist_catalogue(&self, artist_id: &str, _known: &[Track]) -> Result<ArtistCatalogue> {
+        let scanned = self.scanned.read().unwrap();
+        let credits = |refs: &[crate::ArtistRef]| {
+            refs.iter()
+                .any(|artist_ref| artist_ref.id.as_deref() == Some(artist_id))
+        };
+        let guested: HashSet<&str> = scanned
+            .tracks
+            .iter()
+            .filter(|track| credits(&track.artist_refs))
+            .filter_map(|track| track.album_id.as_deref())
+            .collect();
+        let mut appears_on: Vec<Album> = scanned
+            .albums
+            .iter()
+            .filter(|album| guested.contains(album.id.as_str()) && !credits(&album.artist_refs))
+            .cloned()
+            .collect();
+        appears_on.sort_by_key(|album| std::cmp::Reverse(album.year));
+        Ok(ArtistCatalogue {
+            appears_on,
+            ..ArtistCatalogue::default()
         })
     }
 
@@ -607,27 +634,37 @@ impl MusicApi for LocalClient {
         Ok(self.album_songs(album_id))
     }
 
-    /// The other albums carrying the page's artist credit. Nothing here knows one artist
-    /// from another beyond the credit string, so similarity stays out.
+    /// Every other album by any of the page's artists, one artist after another in the
+    /// order the album credits them. Nothing here knows one artist from another beyond the
+    /// tags, so similarity stays out.
     async fn album_catalogue(
         &self,
         album_id: &str,
         _artist_id: Option<&str>,
     ) -> Result<AlbumCatalogue> {
-        let albums = self.all_albums().await?;
-        let Some(artists) = albums
-            .iter()
-            .find(|album| album.id == album_id)
-            .map(|album| album.artists.clone())
-        else {
+        let scanned = self.scanned.read().unwrap();
+        let Some(page) = scanned.albums.iter().find(|album| album.id == album_id) else {
             return Ok(AlbumCatalogue::default());
         };
+        let mut seen = HashSet::from([album_id]);
+        let mut also_like = Vec::new();
+        for artist in page
+            .artist_refs
+            .iter()
+            .filter_map(|artist| artist.id.as_deref())
+        {
+            for album in &scanned.albums {
+                let theirs = album
+                    .artist_refs
+                    .iter()
+                    .any(|credit| credit.id.as_deref() == Some(artist));
+                if theirs && seen.insert(album.id.as_str()) {
+                    also_like.push(album.clone());
+                }
+            }
+        }
         Ok(AlbumCatalogue {
-            also_like: albums
-                .into_iter()
-                .filter(|album| album.id != album_id && album.artists == artists)
-                .take(SUGGESTIONS)
-                .collect(),
+            also_like,
             similar: Vec::new(),
         })
     }
@@ -889,6 +926,7 @@ mod tests {
         Track {
             id: Some(id.to_owned()),
             name: name.to_owned(),
+            subtitle_len: 0,
             playable: true,
             artists: artists.to_owned(),
             artist_refs: vec![ArtistRef {

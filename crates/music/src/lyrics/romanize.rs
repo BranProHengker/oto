@@ -1,4 +1,5 @@
 use deunicode::deunicode_char;
+use pinyin::ToPinyin as _;
 
 use crate::{LyricsLine, RomanizedText, WritingSystem};
 
@@ -85,7 +86,7 @@ fn convert(text: &str, system: WritingSystem) -> Option<RomanizedText> {
             (romanized, tokens)
         }
         WritingSystem::Chinese => {
-            let romanized = universal(text);
+            let romanized = chinese(text);
             let tokens = chinese_ruby_tokens(text);
             (romanized, tokens)
         }
@@ -109,6 +110,10 @@ fn chinese_ruby_tokens(text: &str) -> Vec<(String, String)> {
             if !tokens.last().is_some_and(|(s, _)| s == " ") {
                 tokens.push((" ".to_string(), String::new()));
             }
+        } else if let Some(syllable) = ch.to_pinyin() {
+            tokens.push((ch.to_string(), syllable.with_tone().to_string()));
+        } else if is_full_width_punctuation(ch) {
+            tokens.push((ch.to_string(), String::new()));
         } else if let Some(pinyin) = deunicode_char(ch) {
             tokens.push((ch.to_string(), pinyin.to_string()));
         } else {
@@ -160,6 +165,63 @@ const fn system_index(system: WritingSystem) -> usize {
         WritingSystem::Arabic => 5,
         WritingSystem::Other => 6,
     }
+}
+
+/// Marks that open a group, so the word after them follows without a space. Straight quotes are
+/// included since they open as often as they close.
+const HUGS_NEXT: &str = "([{<\"'“‘";
+
+/// Marks that open a group and so take a space before them after a word.
+const OPENS: &str = "([{<“‘";
+
+/// Writes Han characters as lowercase pinyin with tone marks, one spaced syllable each, and
+/// full-width punctuation as its ASCII form so it hugs the syllable before it.
+fn chinese(text: &str) -> String {
+    let mut romanized = String::new();
+    let mut after_break = false;
+    for letter in text.chars() {
+        if let Some(syllable) = letter.to_pinyin() {
+            if romanized
+                .chars()
+                .next_back()
+                .is_some_and(|last| !last.is_whitespace() && !HUGS_NEXT.contains(last))
+            {
+                romanized.push(' ');
+            }
+            romanized.push_str(syllable.with_tone());
+            after_break = true;
+            continue;
+        }
+        let punctuation = is_full_width_punctuation(letter) && !letter.is_whitespace();
+        let mut buffer = [0; 4];
+        let written = match (punctuation, non_latin_letter(letter)) {
+            (true, _) => deunicode_char(letter).unwrap_or("").trim(),
+            (false, true) => deunicode_char(letter).unwrap_or(""),
+            (false, false) => letter.encode_utf8(&mut buffer),
+        };
+        if after_break
+            && written
+                .chars()
+                .next()
+                .is_some_and(|first| first.is_alphanumeric() || OPENS.contains(first))
+        {
+            romanized.push(' ');
+        }
+        after_break = (punctuation || letter == '”' || (after_break && letter == '’'))
+            && written
+                .chars()
+                .next_back()
+                .is_some_and(|last| !HUGS_NEXT.contains(last));
+        romanized.push_str(written);
+    }
+    romanized
+}
+
+fn is_full_width_punctuation(letter: char) -> bool {
+    matches!(
+        letter as u32,
+        0x3000..=0x303f | 0xff01..=0xff0f | 0xff1a..=0xff20 | 0xff3b..=0xff40 | 0xff5b..=0xff65
+    )
 }
 
 fn universal(text: &str) -> String {
