@@ -7,6 +7,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.3.8] - 2026-12-04
+
 ### Added
 
 - See new releases from artists you follow on Spotify and Apple Music, with release type filters and six months of history at a time (`#1955`).
