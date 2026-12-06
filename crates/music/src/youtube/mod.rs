@@ -1,6 +1,7 @@
 mod accounts;
 mod auth;
 mod client;
+mod credits;
 mod genres;
 mod links;
 mod lyrics;

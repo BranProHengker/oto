@@ -93,12 +93,103 @@ pub struct ScanReport {
     pub album_move_paths: std::collections::HashMap<String, Vec<String>>,
 }
 
+/// Someone credited on a track. A provider lists one credit per role, so a person who both
+/// wrote and produced a song appears twice, and the song page joins them.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Credit {
     pub name: String,
+    /// What they did, in English. The song page translates the roles of [`CreditSection::of`]
+    /// and shows any other as the provider wrote it. Empty for a [`CreditSection::Source`].
     pub role: String,
     pub id: Option<String>,
+    /// The group the provider filed the credit under. `None` lets [`Credit::section`] tell it
+    /// from the role.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub section: Option<CreditSection>,
+}
+
+impl Credit {
+    /// Where the song page lists the credit.
+    pub fn section(&self) -> CreditSection {
+        self.section
+            .unwrap_or_else(|| CreditSection::of(&self.role))
+    }
+
+    /// A role as a provider spells it, trimmed and with its first letter raised, so
+    /// `music publisher` reads `Music publisher` the way every provider names a role.
+    pub fn role_name(raw: &str) -> String {
+        let mut chars = raw.trim().chars();
+        chars
+            .next()
+            .map(|first| first.to_uppercase().chain(chars).collect())
+            .unwrap_or_default()
+    }
+}
+
+/// The groups of a song's credits, in the order the song page shows them.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+pub enum CreditSection {
+    /// Who sings and plays on the recording.
+    #[default]
+    Performance,
+    /// Who wrote the music and the lyrics.
+    Writing,
+    /// Who produced, recorded, mixed and mastered it.
+    Production,
+    /// The labels and distributors that delivered the credits.
+    Source,
+}
+
+impl CreditSection {
+    /// The group of a role named in English, any case, as DDEX and the services name roles. A
+    /// role it does not know is a performance, as instruments and voices are.
+    pub fn of(role: &str) -> Self {
+        let role = role.to_ascii_lowercase();
+        let has = |words: &[&str]| words.iter().any(|word| role.contains(word));
+        if has(&[
+            "publisher",
+            "label",
+            "distribut",
+            "copyright",
+            "manufacturer",
+        ]) {
+            Self::Source
+        } else if has(&[
+            "composer",
+            "lyricist",
+            "writer",
+            "author",
+            "arranger",
+            "librettist",
+            "orchestrat",
+            "adapter",
+            "translator",
+        ]) {
+            Self::Writing
+        } else if has(&[
+            "produc",
+            "engineer",
+            "mixer",
+            "mixing",
+            "mastering",
+            "recording",
+            "programm",
+            "editor",
+            "editing",
+            "sound design",
+            "tonmeister",
+            "tape operator",
+            "recordist",
+            "studio personnel",
+        ]) {
+            Self::Production
+        } else {
+            Self::Performance
+        }
+    }
 }
 
 /// A song or episode as a provider lists it. The default is an unplayable track with no id, so a
@@ -146,7 +237,6 @@ pub struct TrackMeta {
     pub added_by: Option<Arc<Contributor>>,
     pub playcount: Option<u64>,
     pub languages: Vec<String>,
-    pub credits: Vec<Credit>,
     /// The classical work the track is a movement of, such as a symphony, so an album can head
     /// each work's tracks with its name. Left out of a stored row when unknown.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -158,7 +248,6 @@ static NO_META: TrackMeta = TrackMeta {
     added_by: None,
     playcount: None,
     languages: Vec::new(),
-    credits: Vec::new(),
     work: None,
 };
 

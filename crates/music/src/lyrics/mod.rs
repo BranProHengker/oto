@@ -123,7 +123,10 @@ fn layered(lyrics: &Lyrics) -> bool {
 }
 
 pub fn eligible(query: &LyricsQuery, hit: &LyricsHit) -> bool {
-    matched(query, hit) && !hit.lyrics.is_empty() && !low_quality(&hit.lyrics)
+    (hit.source == LOCAL && hit.title == query.title && hit.artist == query.artist
+        || matched(query, hit))
+        && !hit.lyrics.is_empty()
+        && !low_quality(&hit.lyrics)
 }
 
 pub fn instrumental(query: &LyricsQuery, hits: &[LyricsHit]) -> bool {

@@ -422,6 +422,10 @@ fn shift(dur: Duration, offset_ms: i64) -> Duration {
     }
 }
 
+pub(crate) fn parse_krc(sheet: &str) -> Vec<LyricsLine> {
+    parse(sheet, 0)
+}
+
 fn parse(sheet: &str, adjust_ms: i64) -> Vec<LyricsLine> {
     let mut offset_ms: i64 = adjust_ms;
     for line in sheet.lines() {

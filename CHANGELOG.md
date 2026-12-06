@@ -15,11 +15,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Show upcoming pre-release countdowns on Tidal, Spotify, and artist pages, and group classical album tracks by work and disc.
 - Choose between the provider logo, the artist's picture, the Oto logo, or none for the small Discord Rich Presence badge, and toggle showing the album line.
 - Pair Soloist automatically with your signed-in Spotify account without scanning or typing a manual step when supported.
+- Show full song credits grouped by Performers, Composition & lyrics, Production & engineering, and Sources across Spotify, Apple Music, Deezer, Tidal, YouTube Music, Navidrome/Subsonic, Jellyfin, and local audio tags.
 
 ### Changed
 
 - Sync upstream Sonora 0.52.0 improvements across playback, library caching, Discord Rich Presence retries/rate-limiting, search, audio visualizer idle behavior, and YouTube Music stream resilience while keeping all Oto features intact (Code Mode lyrics, Furigana ruby, LRC Studio, Automix Crossfade, Smart Shuffle, and playlist importer).
 - Drag a queued song outside the Queue panel to remove it, and keep table tooltips, smart playlist vocabularies, and scrobble thresholds cleaner across providers.
+
+### Fixed
+
+- Keep the Local provider visible and selectable in the lyrics switcher right after saving local `.ttml`, `.lrc`, or `.krc` lyrics beside a song, even while online providers finish loading.
+- Smooth Code Mode typing and preset lyric animations to eliminate character-splitting horizontal jitter and bitmap scale flicker.
+- Reduce Code Mode AI offline fallback by removing burst chunk rate-limits, adding transient HTTP 429/5xx retries, and minimizing Gemini thinking overhead.
+- Keep spaces with their own timestamps in TTML word-by-word lyrics and prevent long artist lines from overflowing the centered player bar.
 
 ## [2.3.8] - 2026-12-04
 

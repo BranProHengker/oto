@@ -1633,7 +1633,7 @@ impl SettingsView {
                     }
                     let res = std::fs::write(&target_clone, content);
                     if res.is_ok() {
-                        for other_ext in ["ttml", "TTML", "lrc", "LRC"] {
+                        for other_ext in ["ttml", "TTML", "lrc", "LRC", "krc", "KRC"] {
                             let sibling = target_clone.with_extension(other_ext);
                             if sibling != target_clone && sibling.is_file() {
                                 let _ = std::fs::remove_file(&sibling);

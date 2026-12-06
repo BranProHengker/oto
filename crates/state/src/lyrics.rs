@@ -26,8 +26,8 @@ pub enum LyricsState {
 }
 
 const SAVE_DELAY: Duration = Duration::from_millis(800);
-const CODE_AI_DEBOUNCE: Duration = Duration::from_millis(2500);
-const CODE_AI_COOLDOWN: Duration = Duration::from_secs(30);
+const CODE_AI_DEBOUNCE: Duration = Duration::from_millis(1200);
+const CODE_AI_COOLDOWN: Duration = Duration::from_secs(15);
 const CODE_CACHE_CAPACITY: usize = 200;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -469,7 +469,10 @@ impl Lyrics {
                     .await
                     .ok()
                     .map(|mut hits| {
-                        hits.retain(|hit| music::lyrics::matched(&search_query, hit));
+                        hits.retain(|hit| {
+                            (hit.title == search_query.title && hit.artist == search_query.artist)
+                                || music::lyrics::matched(&search_query, hit)
+                        });
                         hits
                     })
                     .unwrap_or_default()
@@ -480,6 +483,10 @@ impl Lyrics {
                 if this.following.as_deref() != Some(&id) {
                     return;
                 }
+                let previous_pick = this
+                    .picked
+                    .then(|| this.hits.get(this.chosen).cloned())
+                    .flatten();
                 this.hits.retain(|hit| hit.source != LOCAL);
                 this.hits.extend(found.clone());
 
@@ -495,13 +502,21 @@ impl Lyrics {
                 if let Some(entry) = this.recent.iter_mut().find(|(held, _)| held == &id) {
                     entry.1.hits.retain(|hit| hit.source != LOCAL);
                     entry.1.hits.extend(found);
+                    entry.1.shown = None;
+                    this.stamp += 1;
+                    entry.1.stamp = this.stamp;
                 }
+                this.preparing.retain(|(held, _, _)| held != &id);
 
                 if !this.picked
                     && let Some(local_idx) = this.hits.iter().position(|hit| hit.source == LOCAL)
                     && (local_idx == 0 || music::is_local_id(&id))
                 {
                     this.chosen = local_idx;
+                } else if let Some(anchor) = previous_pick.as_ref()
+                    && let Some(idx) = this.hits.iter().position(|hit| same(hit, anchor))
+                {
+                    this.chosen = idx;
                 } else if this.chosen >= this.hits.len() {
                     this.chosen = 0;
                 }
@@ -1195,6 +1210,26 @@ impl Lyrics {
         };
         let before = self.current().map(|hit| hit.lyrics.clone());
         let mut hits = ranked;
+        // Preserve any freshly reloaded local hit if an in-flight lookup finished after it.
+        if !hits.iter().any(|hit| hit.source == LOCAL) {
+            let local_hits: Vec<LyricsHit> = self
+                .hits
+                .iter()
+                .filter(|hit| hit.source == LOCAL)
+                .cloned()
+                .collect();
+            if !local_hits.is_empty() {
+                if let Some(query) = self.following_query.as_ref() {
+                    hits.extend(local_hits);
+                    hits = music::lyrics::rank_with_priority(query, hits, &self.priority);
+                    music::lyrics::reshape(&mut hits);
+                } else {
+                    for hit in local_hits.into_iter().rev() {
+                        hits.insert(0, hit);
+                    }
+                }
+            }
+        }
         let held = keep_displayed_first(&mut hits, anchor.as_ref());
         self.hits = hits;
         self.chosen = 0;
@@ -1437,8 +1472,10 @@ impl Lyrics {
 
             match answer {
                 Ok(rewritten) => {
-                    let tokens = code::tokenize_lines(&rewritten, dialect, &backing);
-                    if let Ok(encoded) = serde_json::to_string(&rewritten) {
+                    let tokens = code::tokenize_lines(&rewritten.lines, dialect, &backing);
+                    if rewritten.complete
+                        && let Ok(encoded) = serde_json::to_string(&rewritten.lines)
+                    {
                         let save_cache = cache.clone();
                         let save_key = key.clone();
                         let stored_at = SystemTime::now()

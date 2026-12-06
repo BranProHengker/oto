@@ -1147,9 +1147,9 @@ impl Aside {
 
         match std::fs::write(&target, &content) {
             Ok(_) => {
-                // Remove stale sibling sidecars (e.g. an older .ttml or differently cased .LRC)
+                // Remove stale sibling sidecars (e.g. an older .ttml, .krc, or differently cased .LRC)
                 // so LocalLyrics reads the newly saved file immediately instead of the old one.
-                for other_ext in ["ttml", "TTML", "lrc", "LRC"] {
+                for other_ext in ["ttml", "TTML", "lrc", "LRC", "krc", "KRC"] {
                     let sibling = target.with_extension(other_ext);
                     if sibling != target && sibling.is_file() {
                         if let Err(err) = std::fs::remove_file(&sibling) {
@@ -3622,13 +3622,10 @@ fn code_passive_line(code: &CodeLine, theme: &ui::Theme) -> Div {
     code_token_row(code, true, false, false, 1.0, Voice::Lead, &sung)
 }
 
-fn code_caret(theme: &ui::Theme, at_start: bool) -> gpui::AnyElement {
+fn code_caret(theme: &ui::Theme, share: f32) -> gpui::AnyElement {
     div()
         .absolute()
-        .map(|this| match at_start {
-            true => this.left(px(-1.)),
-            false => this.right(px(-1.)),
-        })
+        .left(relative(share))
         .top(px(2.))
         .bottom(px(2.))
         .w(px(2.))
@@ -3648,12 +3645,12 @@ fn code_token_row(
 ) -> Div {
     let theme = &sung.theme;
     let total_chars = code.text.chars().count();
-    let revealed = if active {
-        ((total_chars as f32) * progress).round() as usize
+    let cursor = if active {
+        progress.clamp(0.0, 1.0) * (total_chars as f32)
     } else if ended {
-        total_chars
+        total_chars as f32
     } else {
-        0
+        0.0
     };
     let base_alpha = if active {
         1.0
@@ -3697,29 +3694,34 @@ fn code_token_row(
         let dim_opacity = if is_comment { 0.45 } else { 0.68 };
         let glow =
             active && singing && sung.preset.has_glow() && effects() && !role_dim && !is_comment;
+        let token_share = if len == 0 {
+            1.0
+        } else {
+            ((cursor - seen_chars as f32) / (len as f32)).clamp(0.0, 1.0)
+        };
+        let show_caret = active
+            && !use_preset
+            && singing
+            && !cursor_drawn
+            && len > 0
+            && cursor < total_chars as f32
+            && cursor >= seen_chars as f32
+            && cursor <= (seen_chars + len) as f32;
+        if show_caret {
+            cursor_drawn = true;
+        }
 
         if !active || role_dim {
             let color = role_color.opacity(base_alpha);
-            let show_caret = active
-                && !use_preset
-                && singing
-                && !cursor_drawn
-                && revealed < total_chars
-                && len > 0
-                && seen_chars <= revealed
-                && revealed <= seen_chars + len;
-            let caret_start = show_caret && revealed == seen_chars;
-            if show_caret {
-                cursor_drawn = true;
-            }
             let el = div()
                 .relative()
                 .flex_none()
+                .whitespace_nowrap()
                 .text_color(color)
                 .when(is_comment, |this| this.italic())
                 .child(SharedString::from(text.to_owned()))
                 .when(show_caret, |this| {
-                    this.child(code_caret(theme, caret_start))
+                    this.child(code_caret(theme, token_share))
                 })
                 .into_any_element();
             children.push(el);
@@ -3742,68 +3744,47 @@ fn code_token_row(
             continue;
         }
 
-        if seen_chars + len <= revealed {
-            let caret_end =
-                singing && !cursor_drawn && seen_chars + len == revealed && revealed < total_chars;
-            if caret_end {
-                cursor_drawn = true;
-            }
-            let span = code_lit_span(
-                text,
-                role_color,
-                glow,
-                is_comment,
-                caret_end.then(|| code_caret(theme, false)),
-            );
-            children.push(span);
-        } else if seen_chars >= revealed {
-            let caret_start = singing && !cursor_drawn;
-            if caret_start {
-                cursor_drawn = true;
-            }
-            children.push(
-                div()
-                    .relative()
-                    .flex_none()
-                    .text_color(role_color.opacity(dim_opacity))
-                    .when(is_comment, |this| this.italic())
-                    .child(SharedString::from(text.to_owned()))
-                    .when(caret_start, |this| this.child(code_caret(theme, true)))
-                    .into_any_element(),
-            );
-        } else {
-            let split = revealed - seen_chars;
-            let byte_split = text
-                .char_indices()
-                .nth(split)
-                .map_or(text.len(), |(idx, _)| idx);
-            let (head, tail) = text.split_at(byte_split);
-            let mut word_group = div().flex().flex_row().flex_none().items_center();
-            if !head.is_empty() {
-                let caret = (singing && !cursor_drawn).then(|| {
-                    cursor_drawn = true;
-                    code_caret(theme, false)
-                });
-                word_group =
-                    word_group.child(code_lit_span(head, role_color, glow, is_comment, caret));
-            }
-            if !tail.is_empty() {
-                let caret = (singing && !cursor_drawn).then(|| {
-                    cursor_drawn = true;
-                    code_caret(theme, true)
-                });
-                word_group = word_group.child(
-                    div()
-                        .relative()
-                        .flex_none()
-                        .text_color(role_color.opacity(dim_opacity))
-                        .when(is_comment, |this| this.italic())
-                        .child(SharedString::from(tail.to_owned()))
-                        .when_some(caret, |this, caret| this.child(caret)),
-                );
-            }
-            children.push(word_group.into_any_element());
-        }
+        // Keep each token as one unsplit text node and clip the lit overlay over it so
+        // typing progress slides cleanly without subpixel width jitter or broken ligatures.
+        let label = SharedString::from(text.to_owned());
+        let caret = show_caret.then(|| code_caret(theme, token_share));
+        children.push(
+            div()
+                .relative()
+                .flex_none()
+                .whitespace_nowrap()
+                .text_color(role_color.opacity(dim_opacity))
+                .when(is_comment, |this| this.italic())
+                .child(label.clone())
+                .when(token_share > 0.0, |this| {
+                    this.child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .top_0()
+                            .bottom_0()
+                            .w(relative(token_share))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_color(role_color)
+                            .when(is_comment, |this| this.italic())
+                            .when(glow, |this| {
+                                this.child(
+                                    div()
+                                        .absolute()
+                                        .inset_0()
+                                        .whitespace_nowrap()
+                                        .text_color(role_color.opacity(0.55))
+                                        .blur(px(4.))
+                                        .child(label.clone()),
+                                )
+                            })
+                            .child(label),
+                    )
+                })
+                .when_some(caret, |this, caret| this.child(caret))
+                .into_any_element(),
+        );
         seen_chars += len;
     }
 
@@ -3867,7 +3848,7 @@ fn code_preset_token(
     let w = 1.0 / n;
     let is_rising = sung.preset.is_word_rising();
     let has_wave = sung.preset.has_wave_lift();
-    let wave_radius = 1.8 * w;
+    let wave_radius = (2.6 * w).max(0.32);
     let glow_on = allow_glow && sung.preset.has_glow() && effects();
 
     let char_els: Vec<gpui::AnyElement> = chars
@@ -3876,7 +3857,7 @@ fn code_preset_token(
         .map(|(k, ch)| {
             let t_start = k as f32 / n;
             let c_k = (k as f32 + 0.5) / n;
-            let through = ((share - t_start) / w).clamp(0.0, 1.0);
+            let through = smoothstep(((share - t_start) / w).clamp(0.0, 1.0));
             let pop = if share > 0.0 && share < 1.0 {
                 let d = (share - c_k).abs() / wave_radius;
                 if d < 1.0 {
@@ -3887,26 +3868,22 @@ fn code_preset_token(
             } else {
                 0.0
             };
-            let (y_offset, char_scale, opacity) = if is_rising {
+            let (y_offset, opacity) = if is_rising {
                 if share <= 0.0 {
-                    (2.8, 1.0, 0.68)
+                    (1.2, 0.68)
                 } else if share >= 1.0 {
-                    (0.0, 1.0, 1.0)
+                    (0.0, 1.0)
                 } else {
-                    (
-                        2.8 * (1.0 - smoothstep(through)) - 2.4 * pop,
-                        1.0 + 0.06 * pop,
-                        0.68 + 0.32 * through,
-                    )
+                    (1.2 * (1.0 - through) - 1.2 * pop, 0.68 + 0.32 * through)
                 }
             } else if has_wave {
                 if share <= 0.0 || share >= 1.0 {
-                    (0.0, 1.0, if share >= 1.0 { 1.0 } else { 0.68 })
+                    (0.0, if share >= 1.0 { 1.0 } else { 0.68 })
                 } else {
-                    (-2.4 * pop, 1.0 + 0.06 * pop, 0.68 + 0.32 * through)
+                    (-1.2 * pop, 0.68 + 0.32 * through)
                 }
             } else {
-                (0.0, 1.0, 0.68 + 0.32 * through)
+                (0.0, 0.68 + 0.32 * through)
             };
             let label = SharedString::from(ch.to_string());
             div()
@@ -3914,10 +3891,6 @@ fn code_preset_token(
                 .whitespace_nowrap()
                 .when(y_offset.abs() > 0.001, |this| {
                     this.layer_translate(gpui::point(px(0.), px(y_offset)))
-                })
-                .when(char_scale != 1.0, |this| {
-                    this.layer_scale(char_scale)
-                        .layer_scale_origin(gpui::point(0.5, 0.8))
                 })
                 .text_color(color.opacity(opacity))
                 .when(!allow_glow, |this| this.italic())

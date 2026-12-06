@@ -14,7 +14,7 @@ use protobuf::{EnumOrUnknown, Message as _};
 
 use crate::spotify::pace::paced;
 use crate::spotify::{collection2, wire};
-use crate::{ArtistRef, Credit, Meta, Track, TrackMeta};
+use crate::{ArtistRef, Meta, Track, TrackMeta};
 
 const TRACK_PREFIX: &str = "spotify:track:";
 const UNKNOWN: &str = "Unknown";
@@ -157,28 +157,6 @@ fn track_from(uri: &str, track: &TrackMessage) -> Track {
         tags: track.tags.clone(),
         meta: Meta::from(TrackMeta {
             languages: track.language_of_performance.clone(),
-            credits: track
-                .artist_with_role
-                .iter()
-                .filter_map(|credit| {
-                    let name = non_empty(credit.artist_name.as_deref())?.to_owned();
-                    let role = match credit.role.map(|role| role.value()) {
-                        Some(1) => "Main artist",
-                        Some(2) => "Featured artist",
-                        Some(3) => "Remixer",
-                        Some(4) => "Actor",
-                        Some(5) => "Composer",
-                        Some(6) => "Conductor",
-                        Some(7) => "Orchestra",
-                        _ => "Performer",
-                    };
-                    Some(Credit {
-                        name,
-                        role: role.to_owned(),
-                        id: base62(credit.artist_gid()),
-                    })
-                })
-                .collect(),
             ..TrackMeta::default()
         }),
     }

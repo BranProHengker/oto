@@ -245,6 +245,18 @@ impl MusicApi for YouTubeClient {
         Ok(track)
     }
 
+    async fn credits(&self, track_id: &str) -> Result<Vec<crate::Credit>> {
+        let response = self
+            .api
+            .execute(
+                "browse",
+                ytmusic::Client::Music,
+                serde_json::json!({ "browseId": crate::youtube::credits::browse_id(track_id) }),
+            )
+            .await?;
+        Ok(crate::youtube::credits::credits(&response))
+    }
+
     async fn track_playcount(&self, _track_id: &str) -> Result<Option<u64>> {
         Ok(None)
     }

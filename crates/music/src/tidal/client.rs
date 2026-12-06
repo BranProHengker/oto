@@ -1265,6 +1265,16 @@ impl MusicApi for TidalClient {
         wire::track(&answer).with_context(|| format!("cannot read the tidal track {track_id}"))
     }
 
+    async fn credits(&self, track_id: &str) -> Result<Vec<crate::Credit>> {
+        let answer = self
+            .get(
+                &format!("/tracks/{}/credits", escape::component(track_id)),
+                &[],
+            )
+            .await?;
+        Ok(wire::credits(&answer))
+    }
+
     async fn track_playcount(&self, _track_id: &str) -> Result<Option<u64>> {
         Ok(None)
     }

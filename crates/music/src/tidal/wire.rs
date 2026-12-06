@@ -8,8 +8,8 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::{
-    Album, ArtistRef, Genre, GenreItem, GenreSection, Playlist, ReleaseType, SavedArtist, Track,
-    calendar,
+    Album, ArtistRef, Credit, Genre, GenreItem, GenreSection, Playlist, ReleaseType, SavedArtist,
+    Track, calendar,
 };
 
 /// The cover size used in lists, and the one used on a page header.
@@ -141,6 +141,34 @@ pub fn thumbnail_at(url: &str, edge: u32) -> Option<String> {
     };
     let side = sizes.iter().find(|side| **side >= edge)?;
     Some(format!("{TIDAL_IMAGES}{path}/{side}x{side}.jpg"))
+}
+
+/// A track's credits as `/tracks/{id}/credits` lists them: one group per role, such as
+/// `Producer` or `Mastering Engineer`, each naming its people by artist id.
+pub fn credits(answer: &Value) -> Vec<Credit> {
+    answer
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|group| {
+            let role = text(group, "type")
+                .map(Credit::role_name)
+                .unwrap_or_default();
+            group
+                .get("contributors")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(move |person| {
+                    Some(Credit {
+                        name: text(person, "name")?.to_owned(),
+                        role: role.clone(),
+                        id: person.get("id").and_then(id).map(str::to_owned),
+                        section: None,
+                    })
+                })
+        })
+        .collect()
 }
 
 /// A track out of a bare or wrapped track object. Videos, which share playlists and mixes

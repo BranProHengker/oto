@@ -61,6 +61,20 @@ const MARKED_AGAIN: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// The credit of an album whose tracks name no album artist and share no artist either.
 const VARIOUS_ARTISTS: &str = "Various Artists";
+/// The tags that credit someone beyond the artists, with the role each credits them in.
+const CREDITED: &[(ItemKey, &str)] = &[
+    (ItemKey::Composer, "Composer"),
+    (ItemKey::Lyricist, "Lyricist"),
+    (ItemKey::Writer, "Writer"),
+    (ItemKey::Arranger, "Arranger"),
+    (ItemKey::Conductor, "Conductor"),
+    (ItemKey::Performer, "Performer"),
+    (ItemKey::Remixer, "Remixer"),
+    (ItemKey::Producer, "Producer"),
+    (ItemKey::Engineer, "Engineer"),
+    (ItemKey::MixEngineer, "Mixing engineer"),
+    (ItemKey::MixDj, "DJ mixer"),
+];
 
 const PLAYABLE_EXTENSIONS: &[&str] = &[
     "mp3", "flac", "m4a", "mp4", "aac", "ogg", "oga", "wav", "aiff", "aif", "aifc", "opus", "webm",
@@ -301,7 +315,8 @@ struct FallbackProbe {
     year: Option<i32>,
     release: Vec<String>,
     genres: Vec<String>,
-    composers: Vec<String>,
+    /// Everyone the tags credit beyond the artists, as a role and a name.
+    people: Vec<(&'static str, String)>,
     languages: Vec<String>,
     label: Option<String>,
     compilation: bool,
@@ -374,7 +389,7 @@ fn probe_symphonia_at(path: &Path, skip: u64) -> Option<FallbackProbe> {
     let mut year = None;
     let mut release = Vec::new();
     let mut genres = Vec::new();
-    let mut composers = Vec::new();
+    let mut people = Vec::new();
     let mut languages = Vec::new();
     let mut label = None;
     let mut compilation = false;
@@ -421,7 +436,37 @@ fn probe_symphonia_at(path: &Path, skip: u64) -> Option<FallbackProbe> {
                     genres.extend(clean_val(&tag.value));
                 }
                 Some(StandardTagKey::Composer) => {
-                    composers.extend(clean_val(&tag.value));
+                    people.extend(clean_val(&tag.value).map(|name| ("Composer", name)));
+                }
+                Some(StandardTagKey::Lyricist) => {
+                    people.extend(clean_val(&tag.value).map(|name| ("Lyricist", name)));
+                }
+                Some(StandardTagKey::Writer) => {
+                    people.extend(clean_val(&tag.value).map(|name| ("Writer", name)));
+                }
+                Some(StandardTagKey::Arranger) => {
+                    people.extend(clean_val(&tag.value).map(|name| ("Arranger", name)));
+                }
+                Some(StandardTagKey::Conductor) => {
+                    people.extend(clean_val(&tag.value).map(|name| ("Conductor", name)));
+                }
+                Some(StandardTagKey::Performer) => {
+                    people.extend(clean_val(&tag.value).map(|name| ("Performer", name)));
+                }
+                Some(StandardTagKey::Remixer) => {
+                    people.extend(clean_val(&tag.value).map(|name| ("Remixer", name)));
+                }
+                Some(StandardTagKey::Producer) => {
+                    people.extend(clean_val(&tag.value).map(|name| ("Producer", name)));
+                }
+                Some(StandardTagKey::Engineer) => {
+                    people.extend(clean_val(&tag.value).map(|name| ("Engineer", name)));
+                }
+                Some(StandardTagKey::MixEngineer) => {
+                    people.extend(clean_val(&tag.value).map(|name| ("Mixing engineer", name)));
+                }
+                Some(StandardTagKey::MixDj) => {
+                    people.extend(clean_val(&tag.value).map(|name| ("DJ mixer", name)));
                 }
                 Some(StandardTagKey::Language) => {
                     languages.extend(clean_val(&tag.value));
@@ -469,7 +514,7 @@ fn probe_symphonia_at(path: &Path, skip: u64) -> Option<FallbackProbe> {
         year,
         release,
         genres,
-        composers,
+        people,
         languages,
         label,
         compilation,
@@ -622,12 +667,11 @@ pub fn track_from_file(
             .and_then(|fb| release_type(fb.release.iter().map(String::as_str), fb.compilation)),
     };
 
-    let (genres, composers, languages, label) = match (tag, fallback) {
+    let (genres, languages, label) = match (tag, fallback) {
         (Some(tag), _) => {
             let listed = |key| clean_multiple(tag.get_strings(key));
             (
                 listed(ItemKey::Genre),
-                listed(ItemKey::Composer),
                 listed(ItemKey::Language),
                 listed(ItemKey::Label)
                     .into_iter()
@@ -636,30 +680,8 @@ pub fn track_from_file(
                     .unwrap_or_default(),
             )
         }
-        (None, Some(fb)) => (
-            fb.genres,
-            fb.composers,
-            fb.languages,
-            fb.label.unwrap_or_default(),
-        ),
+        (None, Some(fb)) => (fb.genres, fb.languages, fb.label.unwrap_or_default()),
         (None, None) => Default::default(),
-    };
-    // The view credits the track artists itself only while the track has no credits at all.
-    let credits = match composers.is_empty() {
-        true => Vec::new(),
-        false => track_artist_refs
-            .iter()
-            .map(|artist| Credit {
-                name: artist.name.clone(),
-                role: "Main artist".to_owned(),
-                id: artist.id.clone(),
-            })
-            .chain(composers.into_iter().map(|name| Credit {
-                name,
-                role: "Composer".to_owned(),
-                id: None,
-            }))
-            .collect(),
     };
 
     Some(Tagged {
@@ -683,7 +705,6 @@ pub fn track_from_file(
             tags: genres,
             meta: Meta::from(TrackMeta {
                 languages: languages.iter().map(|code| language_code(code)).collect(),
-                credits,
                 ..TrackMeta::default()
             }),
         },
@@ -998,6 +1019,56 @@ fn language_code(code: &str) -> String {
         _ => return code.to_owned(),
     };
     short.to_owned()
+}
+
+/// Everyone a file's tags credit beyond its artists, read from the file itself since the
+/// index keeps no credits. A file that cannot be read credits nobody.
+pub fn credits(path: &Path) -> Vec<Credit> {
+    let tagged = Probe::open(path).ok().and_then(|file| file.read().ok());
+    let tag = tagged
+        .as_ref()
+        .and_then(|file| file.primary_tag().or_else(|| file.first_tag()));
+    let people = match tag {
+        Some(tag) => CREDITED
+            .iter()
+            .flat_map(|(key, role)| {
+                clean_multiple(tag.get_strings(*key))
+                    .into_iter()
+                    .map(move |name| (*role, name))
+            })
+            .collect(),
+        None => probe_symphonia(path)
+            .map(|probe| probe.people)
+            .unwrap_or_default(),
+    };
+    people
+        .into_iter()
+        .map(|(role, name)| {
+            let (name, role) = match role {
+                "Performer" => performer(name),
+                role => (name, role.to_owned()),
+            };
+            Credit {
+                name,
+                role,
+                id: None,
+                section: None,
+            }
+        })
+        .collect()
+}
+
+/// A performer tag as a name and a role. Taggers write the instrument after the name, as in
+/// `Finn Guest (guitar)`, and a tag without one credits a plain performer.
+fn performer(tag: String) -> (String, String) {
+    if let Some((name, instrument)) = tag
+        .strip_suffix(')')
+        .and_then(|rest| rest.rsplit_once(" ("))
+        .filter(|(name, instrument)| !name.trim().is_empty() && !instrument.trim().is_empty())
+    {
+        return (name.trim().to_owned(), Credit::role_name(instrument));
+    }
+    (tag, "Performer".to_owned())
 }
 
 #[cfg(test)]

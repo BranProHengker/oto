@@ -915,6 +915,11 @@ impl MusicApi for PlexClient {
         Ok(self.track(item))
     }
 
+    /// Plex lists no one on a track beyond its artists, so the song page credits them alone.
+    async fn credits(&self, _track_id: &str) -> Result<Vec<crate::Credit>> {
+        Ok(Vec::new())
+    }
+
     async fn track_playcount(&self, track_id: &str) -> Result<Option<u64>> {
         Ok(self
             .metadata(track_id)

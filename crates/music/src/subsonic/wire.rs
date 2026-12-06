@@ -1,10 +1,10 @@
 use std::time::Duration;
 
-use opensubsonic::data::{AlbumId3, ArtistId3, Child, RecordLabel};
+use opensubsonic::data::{AlbumId3, ArtistId3, Child, Contributor, RecordLabel};
 
 use crate::{
-    Album, ArtistRef, Meta, Playlist, ReleaseType, SavedArtist, Track, TrackMeta, UserProfile,
-    iso_8601_to_epoch,
+    Album, ArtistRef, Credit, Meta, Playlist, ReleaseType, SavedArtist, Track, TrackMeta,
+    UserProfile, iso_8601_to_epoch,
 };
 
 pub fn track(song: Child, cover: Option<String>) -> Track {
@@ -58,6 +58,29 @@ pub fn track(song: Child, cover: Option<String>) -> Track {
             ..TrackMeta::default()
         }),
     }
+}
+
+/// Everyone an OpenSubsonic server credits on a song beyond its artists, such as composers,
+/// producers and the players of each instrument.
+pub fn credits(contributors: &[Contributor]) -> Vec<Credit> {
+    contributors
+        .iter()
+        .filter(|person| !matches!(person.role.as_str(), "artist" | "albumartist"))
+        .filter(|person| !person.artist.name.trim().is_empty())
+        .map(|person| Credit {
+            name: person.artist.name.trim().to_owned(),
+            // A performer's sub-role is the instrument or voice they performed with.
+            role: Credit::role_name(
+                person
+                    .sub_role
+                    .as_deref()
+                    .filter(|sub| person.role == "performer" && !sub.trim().is_empty())
+                    .unwrap_or(&person.role),
+            ),
+            id: Some(person.artist.id.clone()).filter(|id| !id.is_empty()),
+            section: None,
+        })
+        .collect()
 }
 
 pub fn album(source: AlbumId3, cover: Option<String>, cover_large: Option<String>) -> Album {

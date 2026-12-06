@@ -1425,6 +1425,14 @@ impl MusicApi for DeezerClient {
         wire::track(&data).with_context(|| format!("cannot read the deezer track {track_id}"))
     }
 
+    async fn credits(&self, track_id: &str) -> Result<Vec<crate::Credit>> {
+        let data = self.track_data(track_id).await?;
+        let artists = wire::track(&data)
+            .map(|track| track.artist_refs)
+            .unwrap_or_default();
+        Ok(wire::credits(&data, &artists))
+    }
+
     async fn track_playcount(&self, _track_id: &str) -> Result<Option<u64>> {
         Ok(None)
     }

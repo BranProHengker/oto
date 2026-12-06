@@ -16,8 +16,9 @@ const TRUST: u32 = 100;
 const TRUST_SIDECAR: u32 = 200;
 
 /// Extensions a lyrics file beside the track may carry, in the order they are tried. TTML comes
-/// first since it can time every word. Linux filesystems tell the cases apart.
-const SIDECARS: [&str; 4] = ["ttml", "TTML", "lrc", "LRC"];
+/// first since it can time every word, followed by LRC and KRC. Linux filesystems tell the
+/// cases apart.
+const SIDECARS: [&str; 6] = ["ttml", "TTML", "lrc", "LRC", "krc", "KRC"];
 
 /// Returns a sidecar lyrics file beside the track if one exists on disk.
 pub fn sidecar_file(path: &Path) -> Option<PathBuf> {
@@ -177,6 +178,8 @@ fn find_local_track(query: &LyricsQuery) -> Option<PathBuf> {
             format!("{}.ttml", query.title),
             format!("{} - {}.lrc", query.artist, query.title),
             format!("{}.lrc", query.title),
+            format!("{} - {}.krc", query.artist, query.title),
+            format!("{}.krc", query.title),
         ];
         for candidate in candidates {
             let safe = candidate.replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "_");
@@ -214,6 +217,7 @@ fn sidecar(path: &Path) -> Option<Lyrics> {
             Ok(text) if extension.eq_ignore_ascii_case("ttml") => {
                 tags::ttml_lyrics(&sidecar_path, &text)
             }
+            Ok(text) if extension.eq_ignore_ascii_case("krc") => krc_lyrics(&text),
             Ok(text) => lrc_lyrics(&text),
             Err(error) if error.kind() == ErrorKind::NotFound => None,
             Err(error) => {
@@ -236,6 +240,18 @@ fn lrc_lyrics(text: &str) -> Option<Lyrics> {
     }
     let plain = text.trim();
     (!plain.is_empty()).then(|| Lyrics::plain(plain))
+}
+
+/// Word-timed or line-timed lyrics from a `.krc` file saved beside the track.
+fn krc_lyrics(text: &str) -> Option<Lyrics> {
+    let text = text.trim_start_matches('\u{feff}');
+    let lines = crate::kugou::parse_krc(text);
+    if !lines.is_empty() {
+        return Some(Lyrics::Synced {
+            lines: lines.into(),
+        });
+    }
+    lrc_lyrics(text)
 }
 
 #[cfg(test)]

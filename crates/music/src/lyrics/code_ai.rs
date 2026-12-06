@@ -10,9 +10,10 @@ use super::code::CodeDialect;
 use crate::credentials;
 
 const FOLDER: &str = "ai";
-const REQUEST_WAIT: Duration = Duration::from_secs(45);
-/// Chunk long songs so reasoning and JSON output stay comfortably within completion limits.
-const BATCH_LINES: usize = 28;
+const REQUEST_WAIT: Duration = Duration::from_secs(75);
+/// Chunk long songs so output stays comfortably within completion limits without triggering burst 429s.
+const BATCH_LINES: usize = 36;
+const MAX_ATTEMPTS: usize = 3;
 
 /// Built-in provider templates speaking the OpenAI Chat Completions wire shape.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -179,6 +180,8 @@ struct ChatRequest<'a> {
     temperature: f32,
     max_tokens: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning_effort: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     response_format: Option<ResponseFormat<'a>>,
 }
 
@@ -225,6 +228,12 @@ struct IndexedItem {
     code: String,
 }
 
+/// Rewritten lines plus whether every chunk came from the AI without partial fallback.
+pub struct AiRewrite {
+    pub lines: Vec<String>,
+    pub complete: bool,
+}
+
 /// Rewrites `lines` 1:1 into expressive TypeScript or Rust code via an OpenAI-compatible API.
 pub async fn rewrite(
     config: &AiConfig,
@@ -233,15 +242,21 @@ pub async fn rewrite(
     lines: &[&str],
     backing: &[bool],
     dialect: CodeDialect,
-) -> Result<Vec<String>> {
+) -> Result<AiRewrite> {
     if !config.is_configured() {
         bail!("ai rewriter is not configured");
     }
     if lines.is_empty() {
-        return Ok(Vec::new());
+        return Ok(AiRewrite {
+            lines: Vec::new(),
+            complete: true,
+        });
     }
     if lines.len() <= BATCH_LINES {
-        return rewrite_chunk(config, title, artist, lines, backing, dialect).await;
+        return Ok(AiRewrite {
+            lines: rewrite_chunk(config, title, artist, lines, backing, dialect).await?,
+            complete: true,
+        });
     }
 
     let chunks: Vec<(&[&str], &[bool])> = (0..lines.len())
@@ -252,17 +267,16 @@ pub async fn rewrite(
         })
         .collect();
 
-    let results = futures::future::join_all(chunks.iter().map(|(chunk_lines, chunk_backing)| {
-        rewrite_chunk(config, title, artist, chunk_lines, chunk_backing, dialect)
-    }))
-    .await;
-
     let mut out = Vec::with_capacity(lines.len());
     let mut any_ok = false;
+    let mut all_ok = true;
     let mut first_err: Option<anyhow::Error> = None;
 
-    for (result, (chunk_lines, chunk_backing)) in results.into_iter().zip(chunks) {
-        match result {
+    for (index, (chunk_lines, chunk_backing)) in chunks.into_iter().enumerate() {
+        if index > 0 {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        match rewrite_chunk(config, title, artist, chunk_lines, chunk_backing, dialect).await {
             Ok(part) => {
                 any_ok = true;
                 out.extend(part);
@@ -272,6 +286,7 @@ pub async fn rewrite(
                     return Err(error);
                 }
                 log::warn!("code-ai: chunk fallback to heuristic: {error:#}");
+                all_ok = false;
                 if first_err.is_none() {
                     first_err = Some(error);
                 }
@@ -284,7 +299,10 @@ pub async fn rewrite(
     if !any_ok && let Some(error) = first_err {
         return Err(error);
     }
-    Ok(out)
+    Ok(AiRewrite {
+        lines: out,
+        complete: all_ok,
+    })
 }
 
 async fn rewrite_chunk(
@@ -384,7 +402,8 @@ async fn complete(config: &AiConfig, system: &str, user: &str) -> Result<String>
     let base = config.base_url.trim().trim_end_matches('/');
     let url = format!("{base}/chat/completions");
     let key = config.api_key.trim();
-    let send = |json_mode: bool| {
+    let skip_thinking = base.contains("generativelanguage.googleapis.com");
+    let send = |json_mode: bool, minimal_reasoning: bool| {
         let mut request = http().post(&url).json(&ChatRequest {
             model: config.model.trim(),
             messages: [
@@ -398,7 +417,8 @@ async fn complete(config: &AiConfig, system: &str, user: &str) -> Result<String>
                 },
             ],
             temperature: 0.4,
-            max_tokens: 6144,
+            max_tokens: 8192,
+            reasoning_effort: minimal_reasoning.then_some("none"),
             response_format: json_mode.then_some(ResponseFormat {
                 kind: "json_object",
             }),
@@ -409,31 +429,68 @@ async fn complete(config: &AiConfig, system: &str, user: &str) -> Result<String>
         request.send()
     };
 
-    let mut response = send(true).await.context("cannot reach ai endpoint")?;
-    if matches!(
-        response.status(),
-        StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY
-    ) {
-        response = send(false).await.context("cannot reach ai endpoint")?;
+    for attempt in 0..MAX_ATTEMPTS {
+        let mut response = match send(true, skip_thinking).await {
+            Ok(resp) => resp,
+            Err(error) => {
+                if attempt + 1 < MAX_ATTEMPTS {
+                    tokio::time::sleep(Duration::from_millis(1200 * (attempt as u64 + 1))).await;
+                    continue;
+                }
+                return Err(error).context("cannot reach ai endpoint");
+            }
+        };
+        if matches!(
+            response.status(),
+            StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY
+        ) {
+            response = send(false, false)
+                .await
+                .context("cannot reach ai endpoint")?;
+        }
+        let status = response.status();
+        if status == StatusCode::TOO_MANY_REQUESTS
+            || matches!(
+                status,
+                StatusCode::INTERNAL_SERVER_ERROR
+                    | StatusCode::BAD_GATEWAY
+                    | StatusCode::SERVICE_UNAVAILABLE
+                    | StatusCode::GATEWAY_TIMEOUT
+            )
+        {
+            if attempt + 1 < MAX_ATTEMPTS {
+                let retry_after = response
+                    .headers()
+                    .get(reqwest::header::RETRY_AFTER)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|s| s.trim().parse::<u64>().ok())
+                    .map(|secs| Duration::from_secs(secs.clamp(1, 8)))
+                    .unwrap_or_else(|| Duration::from_millis(1200 * (attempt as u64 + 1)));
+                tokio::time::sleep(retry_after).await;
+                continue;
+            }
+            if status == StatusCode::TOO_MANY_REQUESTS {
+                return Err(RateLimited.into());
+            }
+        }
+        if !status.is_success() {
+            let detail = response.text().await.unwrap_or_default();
+            let brief: String = detail.chars().take(160).collect();
+            bail!("endpoint returned {status}: {brief}");
+        }
+        let body: ChatResponse = response
+            .json()
+            .await
+            .context("cannot decode chat completion json")?;
+        return body
+            .choices
+            .into_iter()
+            .next()
+            .and_then(|choice| choice.message.content)
+            .context("ai response held no message text");
     }
-    let status = response.status();
-    if status == StatusCode::TOO_MANY_REQUESTS {
-        return Err(RateLimited.into());
-    }
-    if !status.is_success() {
-        let detail = response.text().await.unwrap_or_default();
-        let brief: String = detail.chars().take(160).collect();
-        bail!("endpoint returned {status}: {brief}");
-    }
-    let body: ChatResponse = response
-        .json()
-        .await
-        .context("cannot decode chat completion json")?;
-    body.choices
-        .into_iter()
-        .next()
-        .and_then(|choice| choice.message.content)
-        .context("ai response held no message text")
+
+    bail!("ai request exhausted retries")
 }
 
 fn strip_fences(raw: &str) -> String {

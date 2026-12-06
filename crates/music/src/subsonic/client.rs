@@ -1231,6 +1231,19 @@ impl MusicApi for SubsonicClient {
         Ok(track)
     }
 
+    /// The song's contributors, which only an OpenSubsonic server such as Navidrome lists.
+    async fn credits(&self, track_id: &str) -> Result<Vec<crate::Credit>> {
+        let song = self
+            .client
+            .get_song(track_id)
+            .await
+            .map_err(bare)
+            .with_context(|| format!("cannot load the song {track_id}"))?;
+        Ok(wire::credits(
+            song.contributors.as_deref().unwrap_or_default(),
+        ))
+    }
+
     async fn track_playcount(&self, track_id: &str) -> Result<Option<u64>> {
         let song = self.client.get_song(track_id).await.ok();
         Ok(song

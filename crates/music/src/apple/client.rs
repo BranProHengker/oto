@@ -1500,6 +1500,31 @@ impl MusicApi for AppleClient {
             .with_context(|| format!("cannot read the apple song {track_id}"))
     }
 
+    /// A catalog song's credits sheet. A library song reads the sheet of the catalog song it
+    /// plays as, and an upload with no catalog copy gets none.
+    async fn credits(&self, track_id: &str) -> Result<Vec<crate::Credit>> {
+        let catalog_id = match Self::is_mine(track_id) {
+            true => {
+                let path = format!("/me/library/songs/{}", escape::component(track_id));
+                let body: Value = serde_json::from_str(&self.get(&path, &[]).await?)
+                    .context("cannot read the apple library song")?;
+                let Some(id) = body
+                    .pointer("/data/0/attributes/playParams/catalogId")
+                    .and_then(Value::as_str)
+                else {
+                    return Ok(Vec::new());
+                };
+                id.to_owned()
+            }
+            false => track_id.to_owned(),
+        };
+        let path = self.catalog(&format!(
+            "/songs/{}/credits",
+            escape::component(&catalog_id)
+        ));
+        Ok(super::credits::credits(&self.get(&path, &[]).await?))
+    }
+
     async fn track_playcount(&self, _track_id: &str) -> Result<Option<u64>> {
         Ok(None)
     }
