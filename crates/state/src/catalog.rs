@@ -9,7 +9,6 @@ use music::{
     AlbumCatalogue, AlbumDetail, Artist, ArtistCatalogue, ArtistProfile, Credit, GenreDetail,
     MusicApi, PlaylistDetail, Track,
 };
-use tokio::sync::mpsc;
 
 const ARTISTS: usize = 32;
 const ARTIST_PROFILES: usize = 64;

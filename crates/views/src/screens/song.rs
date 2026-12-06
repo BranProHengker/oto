@@ -5,7 +5,7 @@ use gpui::{
     WeakEntity, Window, div, px,
 };
 use i18n::t;
-use music::{Credit, CreditSection, Lyrics, Track};
+use music::{Credit, CreditSection, Track};
 use router::{Destination, Link as _};
 use state::{Playback, SongDetail, Sonora};
 use ui::{
@@ -737,7 +737,7 @@ impl Render for SongView {
                                             .flex_col()
                                             .gap_5()
                                             .child(self.overview(&track, cx))
-                                            .child(Self::discovery(&track)),
+                                            .child(self.discovery(&track, cx)),
                                     )
                                     .child(
                                         div().min_w(PANEL).flex_1().child(self.credits(&track, cx)),
