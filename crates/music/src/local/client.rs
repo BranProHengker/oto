@@ -418,11 +418,14 @@ impl MusicApi for LocalClient {
     /// Everyone the file's tags credit, read from the file on a blocking thread, since a share
     /// can take a while to answer.
     async fn credits(&self, track_id: &str) -> Result<Vec<crate::Credit>> {
-        let track_id = self.current_id(track_id);
-        let path = crate::local::wire::path_from_track_id(&track_id)
-            .with_context(|| format!("{track_id} is no local file"))?
+        let current = self
+            .track_by_id(track_id)
+            .and_then(|track| track.id.as_deref())
+            .unwrap_or(track_id);
+        let path = wire::path_from_track_id(current)
+            .with_context(|| format!("{current} is no local file"))?
             .to_path_buf();
-        Ok(tokio::task::spawn_blocking(move || crate::local::wire::credits(&path)).await?)
+        Ok(tokio::task::spawn_blocking(move || wire::credits(&path)).await?)
     }
 
     async fn track_playcount(&self, _track_id: &str) -> Result<Option<u64>> {

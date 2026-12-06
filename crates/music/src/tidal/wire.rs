@@ -163,7 +163,7 @@ pub fn credits(answer: &Value) -> Vec<Credit> {
                     Some(Credit {
                         name: text(person, "name")?.to_owned(),
                         role: role.clone(),
-                        id: person.get("id").and_then(id).map(str::to_owned),
+                        id: person.get("id").and_then(id),
                         section: None,
                     })
                 })
