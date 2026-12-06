@@ -10,6 +10,8 @@ license.workspace = true
 widevine = ["widevine/cdm"]
 
 [dependencies]
+# `zeroize` wipes the key schedule of a sealed spool when it drops.
+aes = { workspace = true, features = ["zeroize"] }
 anyhow.workspace = true
 ardftsrc.workspace = true
 async-trait.workspace = true
@@ -21,6 +23,7 @@ fastrand.workspace = true
 sha1.workspace = true
 flate2.workspace = true
 cpal.workspace = true
+ctr.workspace = true
 futures.workspace = true
 gethostname.workspace = true
 deunicode.workspace = true
@@ -40,6 +43,7 @@ oauth2.workspace = true
 open.workspace = true
 opensubsonic.workspace = true
 percent-encoding.workspace = true
+prost.workspace = true
 protobuf.workspace = true
 reqwest.workspace = true
 ring.workspace = true

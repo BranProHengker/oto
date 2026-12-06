@@ -3,6 +3,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result};
 use gpui::{App, Context, Entity, EventEmitter, SharedString, Task};
+use music::features::{DownloadGap, PlainDownloads};
 use music::{Album, AlbumDetail, Fraction, Playlist, PlaylistDetail, Track};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
@@ -10,7 +11,7 @@ use storage::Database;
 
 use crate::{
     Collection, Io, Network, Outcome, Playback, Reconnected, Session, SessionEvent, SessionState,
-    Target, Toast, Toasts, join,
+    Shelf, Target, Toast, Toasts, join,
 };
 
 /// How many tracks download at once. Two keep the line busy without starving a track that is
@@ -195,7 +196,8 @@ pub struct Downloads {
     provider: Option<&'static str>,
     tracks: HashMap<String, Entry>,
     sets: HashMap<(Collection, String), Set>,
-    /// The songs picked one by one this run, so the list of running downloads can name them.
+    /// The songs picked one by one this run while they are still to download, so the list of
+    /// running downloads can name them. A song leaves once it is in or taken off.
     songs: HashMap<String, Track>,
     queue: VecDeque<String>,
     /// The downloads under way, each with how far it has got.
@@ -410,7 +412,7 @@ impl Downloads {
                 Some(Active {
                     subject: Subject::Song,
                     id: id.clone(),
-                    cover: track.cover.clone(),
+                    cover: track.cover.as_deref().map(str::to_owned),
                     name: track.name.clone().into(),
                     left: vec![pending],
                 })
@@ -527,7 +529,7 @@ impl Downloads {
                     Head::Playlist(_) => &[],
                 };
                 head.iter()
-                    .chain(set.tracks.iter().flat_map(|track| &track.artist_refs))
+                    .chain(set.tracks.iter().flat_map(|track| track.artist_refs.iter()))
             })
             .filter_map(|artist| artist.id.as_deref())
     }
@@ -541,6 +543,7 @@ impl Downloads {
         Some(AlbumDetail {
             album: album.clone(),
             tracks: set.tracks.clone(),
+            release_at: None,
         })
     }
 
@@ -565,7 +568,10 @@ impl Downloads {
         let tracks: Vec<Track> = tracks.into_iter().filter(downloadable).collect();
         for track in &tracks {
             self.enlist(track, true);
-            if let Some(id) = track.id.clone() {
+            // a song already in never finishes again, so its name would stay for good
+            if let Some(id) = track.id.clone()
+                && self.tracks.get(&id).is_some_and(|entry| !entry.done)
+            {
                 self.songs.insert(id, track.clone());
             }
         }
@@ -763,6 +769,7 @@ impl Downloads {
     /// removed again as they end.
     pub fn remove_all(&mut self, cx: &mut Context<Self>) {
         self.tracks.clear();
+        self.songs.clear();
         self.sets.clear();
         self.queue.clear();
         for (_, run) in self.running.drain() {
@@ -875,6 +882,15 @@ impl Downloads {
         });
     }
 
+    /// The interval the provider wants between starting downloads, zero when it takes bursts.
+    fn download_gap(&self, cx: &App) -> Duration {
+        self.session
+            .read(cx)
+            .features_of(Shelf::Streaming)
+            .get::<DownloadGap>()
+            .map_or(Duration::ZERO, |gap| gap.0)
+    }
+
     /// Starts the next downloads in line, as many as may run at once, while there is an engine
     /// to fetch through and a network to fetch from.
     fn pump(&mut self, cx: &mut Context<Self>) {
@@ -885,7 +901,7 @@ impl Downloads {
             return self.wake_at(until, cx);
         }
         // A provider that refuses bursts gets its downloads one at a time.
-        let bursts = self.session.read(cx).capabilities().download_gap;
+        let bursts = self.download_gap(cx);
         let at_once = match bursts.is_zero() {
             true => AT_ONCE,
             false => 1,
@@ -976,6 +992,7 @@ impl Downloads {
                     self.finished_at.pop_front();
                 }
                 self.ease(cx);
+                self.songs.remove(&id);
                 if let Some(entry) = self.tracks.get_mut(&id)
                     && let Some(provider) = self.provider
                 {
@@ -988,7 +1005,7 @@ impl Downloads {
             Err(error) if error.downcast_ref::<music::Throttled>().is_some() => {
                 self.refusals = self.refusals.saturating_add(1);
                 let wait = rest(self.refusals);
-                let bursts = self.session.read(cx).capabilities().download_gap;
+                let bursts = self.download_gap(cx);
                 // The pause stays at the provider's own, since the long rest is what lets its
                 // limit clear. Widening the pause as well left a quick burst crawling for good.
                 self.gap = bursts;
@@ -1032,7 +1049,7 @@ impl Downloads {
             return;
         }
         self.streak = 0;
-        let bursts = self.session.read(cx).capabilities().download_gap;
+        let bursts = self.download_gap(cx);
         self.gap /= 2;
         if self.gap < bursts / 4 {
             self.gap = Duration::ZERO;
@@ -1128,6 +1145,7 @@ impl Downloads {
         let playback = self.playback.read(cx);
         for id in ids {
             self.tracks.remove(id);
+            self.songs.remove(id);
             if let Some(run) = self.running.remove(id) {
                 self.abandoned.insert(run.serial, run.task);
             }
@@ -1211,7 +1229,11 @@ impl Downloads {
                     }
                     Err(error) => log::warn!("downloads: cannot read the list: {error:#}"),
                 }
-                this.unsealed = this.session.read(cx).capabilities().plain_downloads;
+                this.unsealed = this
+                    .session
+                    .read(cx)
+                    .features_of(Shelf::Streaming)
+                    .has::<PlainDownloads>();
                 this.unseal(cx);
                 this.pump(cx);
                 cx.emit(DownloadsChanged);
@@ -1221,6 +1243,8 @@ impl Downloads {
         }));
     }
 
+    /// Forgets the lists of the provider that was up. The names of songs picked one by one stay,
+    /// since the list read when that provider is back names only their ids.
     fn clear(&mut self, cx: &mut Context<Self>) {
         self.provider = None;
         self.tracks.clear();

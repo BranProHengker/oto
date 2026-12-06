@@ -1,6 +1,6 @@
 //! Read-only check of Spotify's mixed library using the cached session.
 use anyhow::{Context as _, Result};
-use music::MusicApi;
+use music::features::Pins as _;
 use music::spotify::{AuthConfig, LibrespotClient, auth};
 
 #[tokio::main]
@@ -12,10 +12,7 @@ async fn main() -> Result<()> {
         .await?
         .context("no cached Spotify session")?;
     let client = LibrespotClient::new(session);
-    let items = client
-        .pin_targets()
-        .await?
-        .context("provider keeps no pins")?;
+    let items = client.pin_targets().await?;
     println!(
         "library items={}, pinned={}",
         items.len(),

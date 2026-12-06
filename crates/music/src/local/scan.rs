@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
+use std::fs::Metadata;
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, UNIX_EPOCH};
 
 use crate::progress;
 use crate::{Album, ReleaseType, SavedArtist, Track};
@@ -12,6 +13,9 @@ const SEPARATORS: [char; 8] = ['-', '–', '—', '.', '_', '·', ':', ' '];
 
 /// How many threads read tags at once. Past this a spinning disk seeks more than it reads.
 const MAX_READERS: usize = 8;
+/// How often a scan that changed nothing still looks for covers gone out of use. A song opened
+/// from outside the library leaves its cover behind without any scan changing.
+const IDLE_SWEEP: Duration = Duration::from_secs(24 * 60 * 60);
 
 const AUDIO_EXTENSIONS: &[&str] = &[
     "mp3", "flac", "m4a", "mp4", "aac", "ogg", "oga", "opus", "wav", "aiff", "aif", "aifc", "wv",
@@ -114,7 +118,22 @@ pub fn scan(roots: &[PathBuf], cache_dir: &Path, index: &Index) -> Scanned {
     scanned.albums = group_albums(&parsed);
     scanned.artists = group_artists(&parsed, &scanned.portraits, &scanned.albums);
     scanned.tracks = parsed.into_iter().map(|tagged| tagged.track).collect();
+    crate::share_text(&mut scanned.tracks);
     index.save(&changes);
+    // a cover stops being used when a file changed or left, or ages out of a song's
+    // use from outside the library, which changes nothing here
+    if !changes.is_empty() || index.sweep_due(IDLE_SWEEP) {
+        let elsewhere = remembered
+            .files
+            .iter()
+            .filter(|(path, _)| !reached.iter().any(|root| path.starts_with(root)))
+            .filter_map(|(_, known)| known.tagged.track.cover.as_deref());
+        let held = scanned
+            .tracks
+            .iter()
+            .filter_map(|track| track.cover.as_deref());
+        wire::forget_unused_covers(cache_dir, held.chain(elsewhere));
+    }
 
     log::debug!(
         "local: scanned {found} files and {} folders in {}ms \
@@ -234,7 +253,7 @@ fn look_for_portraits(
 ) -> Vec<Look> {
     let named: HashSet<String> = readings
         .iter()
-        .flat_map(|reading| &reading.tagged.track.artist_refs)
+        .flat_map(|reading| reading.tagged.track.artist_refs.iter())
         .map(|artist| wire::artist_id(&artist.name))
         .collect();
 
@@ -264,7 +283,7 @@ fn look_for_portraits(
 fn name_portraits(looks: &[Look], readings: &[Reading]) -> HashMap<String, String> {
     let artists: HashSet<String> = readings
         .iter()
-        .flat_map(|reading| &reading.tagged.track.artist_refs)
+        .flat_map(|reading| reading.tagged.track.artist_refs.iter())
         .map(|artist| wire::artist_id(&artist.name))
         .collect();
 
@@ -288,23 +307,23 @@ fn name_portraits(looks: &[Look], readings: &[Reading]) -> HashMap<String, Strin
 /// the first album artist its tags name, or to the artists all of its tracks share, and takes the
 /// first release type any of its tracks names.
 fn group_albums(parsed: &[Tagged]) -> Vec<Album> {
-    let mut order: Vec<String> = Vec::new();
-    let mut groups: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut order: Vec<&str> = Vec::new();
+    let mut groups: HashMap<&str, Vec<usize>> = HashMap::new();
 
     for (index, tagged) in parsed.iter().enumerate() {
-        let Some(id) = &tagged.track.album_id else {
+        let Some(id) = tagged.track.album_id.as_deref() else {
             continue;
         };
         if !groups.contains_key(id) {
-            order.push(id.clone());
+            order.push(id);
         }
-        groups.entry(id.clone()).or_default().push(index);
+        groups.entry(id).or_default().push(index);
     }
 
     order
         .into_iter()
         .filter_map(|id| {
-            let indices = groups.get(&id)?;
+            let indices = groups.get(id)?;
             let mut tracks: Vec<Track> = indices.iter().map(|&i| parsed[i].track.clone()).collect();
             tracks.sort_by_key(|track| (track.disc_number, track.track_number, track.name.clone()));
 
@@ -328,7 +347,7 @@ fn group_albums(parsed: &[Tagged]) -> Vec<Album> {
                 .unwrap_or_default();
 
             Some(wire::album_from_tracks(
-                &id,
+                id,
                 &name,
                 &album_artists,
                 &tracks,
@@ -370,7 +389,7 @@ fn group_artists(
 
     for (index, tagged) in parsed.iter().enumerate() {
         let track = &tagged.track;
-        for artist_ref in &track.artist_refs {
+        for artist_ref in track.artist_refs.iter() {
             let id = artist_ref
                 .id
                 .clone()
@@ -379,6 +398,16 @@ fn group_artists(
                 order.push(id.clone());
             }
             groups.entry(id).or_default().push(index);
+        }
+    }
+
+    // The first album that credits each artist, found in one pass rather than once per artist.
+    let mut credited: HashMap<&str, &Album> = HashMap::new();
+    for album in albums {
+        for artist in &album.artist_refs {
+            if let Some(id) = artist.id.as_deref() {
+                credited.entry(id).or_insert(album);
+            }
         }
     }
 
@@ -394,18 +423,12 @@ fn group_artists(
             let cover = portraits
                 .get(&id)
                 .cloned()
+                .or_else(|| credited.get(id.as_str())?.cover.clone())
                 .or_else(|| {
-                    albums
+                    indices
                         .iter()
-                        .find(|album| {
-                            album
-                                .artist_refs
-                                .iter()
-                                .any(|album_ref| album_ref.id.as_deref() == Some(id.as_str()))
-                        })
-                        .and_then(|album| album.cover.clone())
-                })
-                .or_else(|| indices.iter().find_map(|&i| parsed[i].track.cover.clone()));
+                        .find_map(|&i| parsed[i].track.cover.as_deref().map(str::to_owned))
+                });
             Some(SavedArtist {
                 id,
                 name,
@@ -430,18 +453,28 @@ fn walk(
     folders: &mut Vec<Folder>,
     progress: &progress::Scan,
 ) {
-    let Some((mtime, _)) = stat(dir) else {
+    let Some(mtime) = std::fs::metadata(dir)
+        .ok()
+        .and_then(|info| folder_stamp(&info))
+    else {
         return;
     };
     let known = remembered.unchanged(dir, mtime);
+    let listing = match known {
+        true => listable(dir).map(|()| None),
+        false => std::fs::read_dir(dir).map(Some),
+    };
+    let Ok(listing) = listing else {
+        return;
+    };
     folders.push(Folder {
         path: dir.to_path_buf(),
         mtime,
         known,
     });
 
-    match known {
-        true => {
+    match listing {
+        None => {
             let Some(children) = remembered.children(dir) else {
                 return;
             };
@@ -474,11 +507,8 @@ fn walk(
                 walk(child, remembered, files, folders, progress);
             }
         }
-        false => {
-            let Ok(read) = std::fs::read_dir(dir) else {
-                return;
-            };
-            let mut here: Vec<(PathBuf, bool)> = read
+        Some(listing) => {
+            let mut here: Vec<(PathBuf, bool)> = listing
                 .filter_map(|entry| entry.ok())
                 .map(|entry| {
                     let path = entry.path();
@@ -524,17 +554,51 @@ pub(super) fn is_folder(entry: &std::fs::DirEntry, path: &Path) -> bool {
     }
 }
 
-/// When a path was last written, as whole seconds since the epoch, and how big it is. Seconds
-/// are enough: a file written twice inside one second is rare, and its size moves with it.
+/// When a path was last written, in nanoseconds since the epoch, and how big it is.
 fn stat(path: &Path) -> Option<(i64, u64)> {
     let metadata = std::fs::metadata(path).ok()?;
+    Some((modified(&metadata)?, metadata.len()))
+}
+
+fn modified(metadata: &Metadata) -> Option<i64> {
     let mtime = metadata
         .modified()
         .ok()?
         .duration_since(UNIX_EPOCH)
         .ok()?
-        .as_secs() as i64;
-    Some((mtime, metadata.len()))
+        .as_nanos();
+    i64::try_from(mtime).ok()
+}
+
+/// Detects Unix permission changes using the same metadata read that checks the folder.
+#[cfg(unix)]
+fn folder_stamp(metadata: &Metadata) -> Option<i64> {
+    use std::os::unix::fs::MetadataExt as _;
+
+    metadata
+        .ctime()
+        .checked_mul(1_000_000_000)?
+        .checked_add(metadata.ctime_nsec())
+}
+
+/// Uses the directory modification time on platforms without a metadata change time.
+#[cfg(not(unix))]
+fn folder_stamp(metadata: &Metadata) -> Option<i64> {
+    modified(metadata)
+}
+
+/// Whether a folder the index holds as it is can still be listed. On Unix taking listing away
+/// moves the folder's stamp, so it is never opened for this.
+#[cfg(unix)]
+fn listable(_dir: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
+/// Whether a folder the index holds as it is can still be listed. A change of its ACL moves no
+/// time here, so the folder is opened, though its listing is not read.
+#[cfg(not(unix))]
+fn listable(dir: &Path) -> std::io::Result<()> {
+    std::fs::read_dir(dir).map(drop)
 }
 
 fn dated(name: &str) -> (String, Option<i32>) {

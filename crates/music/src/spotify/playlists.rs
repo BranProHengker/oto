@@ -111,6 +111,24 @@ pub async fn set_cover(session: &Session, playlist_id: &str, image: Option<&[u8]
     Ok(())
 }
 
+/// Renames `playlist_id` when `name` is given and sets or clears its cover when `image` is
+/// passed, returning the server's cover URL afterwards.
+pub async fn edit_appearance(
+    session: &Session,
+    playlist_id: &str,
+    name: Option<&str>,
+    image: Option<&[u8]>,
+) -> Result<Option<String>> {
+    set_cover(session, playlist_id, image).await?;
+    if let Some(name) = name {
+        rename(session, playlist_id, name).await?;
+    }
+    Ok(header(session, playlist_id)
+        .await
+        .ok()
+        .and_then(|playlist| playlist.cover))
+}
+
 /// Sends a JPEG to Spotify's image upload host and answers the token that names it.
 async fn upload_image(session: &Session, jpeg: Vec<u8>) -> Result<String> {
     let token = session
@@ -283,25 +301,30 @@ pub async fn playlist(session: &Session, playlist_id: &str) -> Result<PlaylistDe
 async fn credit(session: &Session, playlist: &Playlist, tracks: &mut [Track]) {
     let ids: HashSet<String> = tracks
         .iter()
-        .filter_map(|track| track.added_by.as_ref())
+        .filter_map(|track| track.meta.added_by.as_ref())
         .map(|added| added.id.clone())
         .collect();
 
     if ids.len() < 2 && !playlist.blend {
         for track in tracks.iter_mut() {
-            track.added_by = None;
+            track.meta.edit(|meta| meta.added_by = None);
         }
         return;
     }
 
     let known = profiles::contributors(session, ids).await;
     for track in tracks {
-        let Some(added) = track.added_by.as_mut() else {
+        let Some(found) = track
+            .meta
+            .added_by
+            .as_ref()
+            .and_then(|added| known.get(&added.id))
+        else {
             continue;
         };
-        if let Some(found) = known.get(&added.id) {
-            *added = Arc::new(found.clone());
-        }
+        track
+            .meta
+            .edit(|meta| meta.added_by = Some(Arc::new(found.clone())));
     }
 }
 
@@ -417,7 +440,8 @@ async fn tracks_from(session: &Session, content: &SelectedListContent) -> Result
         .filter_map(|(uri, added_at, added_by)| {
             let mut track = known.get(uri).cloned()?;
             track.added_at = *added_at;
-            track.added_by = added_by.clone().map(Contributor::unnamed).map(Arc::new);
+            let added = added_by.clone().map(Contributor::unnamed).map(Arc::new);
+            track.meta.edit(|meta| meta.added_by = added);
             Some(track)
         })
         .collect())

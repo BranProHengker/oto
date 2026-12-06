@@ -12,6 +12,7 @@ pub mod drm;
 pub mod engine;
 pub mod equalizer;
 pub mod escape;
+pub mod features;
 pub mod import;
 pub mod jellyfin;
 pub mod kugou;
@@ -56,10 +57,11 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::Result;
 use async_trait::async_trait;
-use jiff::{civil::Date, fmt::temporal::DateTimeParser};
+use jiff::fmt::temporal::DateTimeParser;
 
 pub use audio::Meter;
 pub use equalizer::Equalizer;
+pub use features::{Feature, Features};
 pub use lyrics::code::{CodeDialect, CodeLine, CodeOrigin, CodeSheet, CodeToken, TokenRole};
 pub use lyrics::code_ai::{AiConfig, AiPreset, RateLimited};
 pub use lyrics::{
@@ -68,16 +70,16 @@ pub use lyrics::{
 pub use models::{
     Album, AlbumCatalogue, AlbumDetail, Arrival, Artist, ArtistCatalogue, ArtistProfile, ArtistRef,
     Contributor, CoverSize, Credit, Found, Genre, GenreDetail, GenreItem, GenreSection, HomeFeed,
-    ImportedPlaylist, Lyrics, LyricsHit, LyricsLane, LyricsLine, LyricsQuery, LyricsWord,
+    ImportedPlaylist, Lyrics, LyricsHit, LyricsLane, LyricsLine, LyricsQuery, LyricsWord, Meta,
     PinOutcome, PinTarget, PinTargetKind, Playlist, PlaylistDetail, RadioStation, ReleaseType,
-    RomanizedText, SavedArtist, StationDraft, Track, TrackKey, TrackTags, UserDetail, UserProfile,
-    Voice, WritingSystem,
+    RomanizedText, SavedArtist, ScanDepth, ScanReport, StationDraft, Track, TrackKey, TrackMeta,
+    TrackTags, UpcomingRelease, UserDetail, UserProfile, Voice, WritingSystem, share_text,
 };
 pub use output::{Server as SoundServer, missing_bridge};
 pub use redact::redact;
 pub use smart::{
     Condition, FieldKind, Operand, OperandShape, Operator, Problem, Rule, RuleGroup, RuleProblem,
-    SmartPlaylist, SmartPlaylistUpdate, SmartRules, field_kind, parse_number,
+    RuleVocabulary, SmartPlaylist, SmartPlaylistUpdate, SmartRules, field_kind, parse_number,
 };
 pub use spectrum::{Analyzer, Level, Listening, Spectrum, Watch};
 pub use sponsorblock::{SkipSegment, SponsorBlock};
@@ -229,6 +231,13 @@ pub trait MusicApi: Send + Sync {
         None
     }
 
+    /// Issues a single-use code that signs the device asking for `pairing` in as this account,
+    /// so the device needs no app of the provider's to pick it. Only a provider with a device
+    /// network answers.
+    async fn pairing_code(&self, _pairing: &connect::Pairing) -> Result<String> {
+        anyhow::bail!("this provider cannot pair devices")
+    }
+
     /// A cover url this provider handed out, at `size`. It is worked out from the url alone,
     /// so `None` means the provider cannot tell and the caller loads the album instead.
     fn cover_at(&self, _cover: &str, _size: CoverSize) -> Option<String> {
@@ -244,11 +253,6 @@ pub trait MusicApi: Send + Sync {
 
     fn share_url(&self, kind: MediaKind, id: &str) -> Option<String>;
 
-    /// Asks the provider's server to make a public share link for `id` when it has no static
-    /// web address, returning the link ready to copy. Only providers with `server_shares` answer.
-    async fn server_share(&self, _kind: MediaKind, _id: &str) -> Result<String> {
-        anyhow::bail!("server sharing is not supported")
-    }
     async fn profile(&self) -> Result<UserProfile>;
 
     async fn user(&self, _user_id: &str) -> Result<UserDetail> {
@@ -270,17 +274,6 @@ pub trait MusicApi: Send + Sync {
         Ok(ArtistCatalogue::default())
     }
 
-    /// The releases of several followed artists from `since` onwards, one answer per id in order,
-    /// each flagged when older releases were left unread. Appearances are read only when
-    /// `appearances` asks for them. An answer may still hold releases older than `since`.
-    async fn releases_since(
-        &self,
-        _artist_ids: &[String],
-        _since: Date,
-        _appearances: bool,
-    ) -> Result<Vec<Result<(ArtistCatalogue, bool)>>> {
-        anyhow::bail!("new releases are not supported")
-    }
     /// The artist's songs for playback, with popular tracks first when available.
     /// Providers extend the overview's tracks with their ranked catalogue or release order.
     async fn artist_tracks(&self, artist_id: &str) -> Result<Vec<Track>> {
@@ -311,20 +304,7 @@ pub trait MusicApi: Send + Sync {
 
     async fn set_track_saved(&self, track_id: &str, saved: bool) -> Result<()>;
 
-    /// Reads what the file itself says, for a provider whose tracks are files.
-    async fn track_tags(&self, _track_id: &str) -> Result<TrackTags> {
-        anyhow::bail!("this provider cannot edit tags")
-    }
-
-    async fn set_track_tags(&self, _track_id: &str, _tags: TrackTags) -> Result<()> {
-        anyhow::bail!("this provider cannot edit tags")
-    }
     async fn track(&self, track_id: &str) -> Result<Track>;
-
-    /// Delete a track file from disk (only for local provider)
-    async fn delete_track_file(&self, _track_id: &str) -> Result<()> {
-        anyhow::bail!("this provider does not support file deletion")
-    }
     async fn track_playcount(&self, track_id: &str) -> Result<Option<u64>>;
 
     /// Tells the provider's own server whether a track is playing and where it is. It is sent on
@@ -362,24 +342,6 @@ pub trait MusicApi: Send + Sync {
     }
 
     async fn playlists(&self) -> Result<Vec<Playlist>>;
-    /// Changes the provider's own pin for `uri`, one of the uris `pin_targets` lists or
-    /// `pin_uri` builds.
-    async fn set_pinned(&self, _uri: &str, _pinned: bool) -> Result<PinOutcome> {
-        anyhow::bail!("pinning is not supported")
-    }
-
-    /// What the provider can pin, each saying whether it is pinned now. A provider may list
-    /// only its pinned items and answer `pin_uri` for the rest. `None` means the provider
-    /// keeps no pins of its own.
-    async fn pin_targets(&self) -> Result<Option<Vec<PinTarget>>> {
-        Ok(None)
-    }
-
-    /// The uri `set_pinned` takes for an item `pin_targets` does not list. `None` means only
-    /// a listed item can be pinned on the provider's side.
-    fn pin_uri(&self, _kind: PinTargetKind, _id: &str) -> Option<String> {
-        None
-    }
     async fn create_playlist(&self, name: &str) -> Result<String>;
     async fn create_hybrid_playlist(&self, _name: &str, _tracks: &[Track]) -> Result<String> {
         anyhow::bail!("this provider cannot create hybrid playlists")
@@ -389,43 +351,6 @@ pub trait MusicApi: Send + Sync {
     async fn remove_playlist_from_library(&self, playlist_id: &str) -> Result<()>;
     async fn add_playlist_to_library(&self, playlist_id: &str) -> Result<()>;
 
-    /// Puts a track or an album into the listener's library, or takes it out, on a provider
-    /// whose library is apart from its favorites. Only a `Catalog::Editable` provider
-    /// answers. An artist is never added: a library artist is one whose music is there.
-    async fn set_in_library(&self, _kind: MediaKind, _id: &str, _present: bool) -> Result<()> {
-        anyhow::bail!("this provider has no library apart from its favorites")
-    }
-    async fn set_playlist_public(&self, playlist_id: &str, public: bool) -> Result<()>;
-
-    /// Replaces a playlist's cover with `image`, the bytes of a picture in any format
-    /// [`cover::square_jpeg`] reads, or puts the provider's own cover back when it is `None`.
-    /// Only a provider whose capabilities list `playlist_covers` answers.
-    async fn set_playlist_cover(&self, _playlist_id: &str, _image: Option<&[u8]>) -> Result<()> {
-        anyhow::bail!("this provider cannot change a playlist's cover")
-    }
-
-    /// Reads one playlist's smart rules and edit bookkeeping. Only a provider whose
-    /// capabilities list `smart_playlists` answers.
-    async fn smart_playlist(&self, _playlist_id: &str) -> Result<SmartPlaylist> {
-        anyhow::bail!("this provider has no smart playlists")
-    }
-
-    /// Creates a smart playlist called `name` from `rules` and answers its id. Only a
-    /// provider whose capabilities list `smart_playlists` answers.
-    async fn create_smart_playlist(&self, _name: &str, _rules: &SmartRules) -> Result<String> {
-        anyhow::bail!("this provider has no smart playlists")
-    }
-
-    /// Writes the fields `update` names to the smart playlist and answers how it reads after
-    /// the write; fields the update leaves as `None` keep their values. Only a provider whose
-    /// capabilities list `smart_playlists` answers.
-    async fn update_smart_playlist(
-        &self,
-        _playlist_id: &str,
-        _update: SmartPlaylistUpdate,
-    ) -> Result<SmartPlaylist> {
-        anyhow::bail!("this provider has no smart playlists")
-    }
     async fn add_track_to_playlist(&self, playlist_id: &str, track_id: &str) -> Result<()>;
 
     /// Caches track metadata for hybrid playlists.
@@ -444,31 +369,6 @@ pub trait MusicApi: Send + Sync {
     }
     async fn remove_track_from_playlist(&self, playlist_id: &str, track_id: &str) -> Result<()>;
 
-    /// Puts the playlist's tracks in the order `wanted`, the tracks `playlist` answers in a new
-    /// order. `seen` is the id of every track the listener saw before they moved any, in order,
-    /// and a provider whose listing is no longer exactly that refuses, rather than land a track
-    /// somewhere the listener did not drop it. Only a provider whose capabilities list
-    /// `playlist_order` answers.
-    async fn reorder_playlist(
-        &self,
-        _playlist_id: &str,
-        _seen: &[String],
-        _wanted: &[String],
-    ) -> Result<()> {
-        anyhow::bail!("this provider cannot reorder a playlist")
-    }
-
-    /// Reads the M3U or M3U8 playlist at `path`, or gathers the folder at `path` with every
-    /// folder inside it, into a new playlist named after what was picked, for a provider whose
-    /// tracks are files. A file the library does not hold is left out and counted.
-    async fn import_playlist(&self, _path: &Path) -> Result<ImportedPlaylist> {
-        anyhow::bail!("this provider cannot import playlist files")
-    }
-
-    /// Writes a playlist to `path` as M3U8, for a provider whose tracks are files.
-    async fn export_playlist(&self, _playlist_id: &str, _path: &Path) -> Result<()> {
-        anyhow::bail!("this provider cannot export playlist files")
-    }
     async fn saved_albums(&self) -> Result<Vec<Album>>;
 
     /// Every album the provider has. Only a `Shape::Catalog` provider answers.
@@ -527,27 +427,6 @@ pub trait MusicApi: Send + Sync {
 
     async fn playlist_tracks(&self, playlist_id: &str) -> Result<Vec<Track>>;
     async fn playlist_covers(&self, playlist_id: &str, wanted: usize) -> Result<Vec<String>>;
-    /// The station seeded by `track_id`, from its start or from `from`, a continuation an
-    /// earlier call answered with. The continuation that comes back fetches the next stretch,
-    /// and `None` means the provider has no more. A provider that serves a station in one go
-    /// ignores `from` and answers `None`, which it is then never handed.
-    async fn track_radio(
-        &self,
-        track_id: &str,
-        from: Option<&str>,
-    ) -> Result<(Vec<Track>, Option<String>)>;
-
-    /// The radio the provider builds from the whole `seed` collection `id`, paged the way
-    /// `track_radio` is. Only a provider that lists `seed` in [`Capabilities::collection_radio`]
-    /// is asked, and the app blends track radios of the collection's songs for any other.
-    async fn collection_radio(
-        &self,
-        _seed: RadioSeed,
-        _id: &str,
-        _from: Option<&str>,
-    ) -> Result<(Vec<Track>, Option<String>)> {
-        anyhow::bail!("this provider builds no radio from a collection")
-    }
 
     async fn search(&self, query: &str) -> Result<Vec<Track>>;
 
@@ -612,27 +491,6 @@ pub trait MusicApi: Send + Sync {
     async fn genre_cover(&self, _genre_id: &str) -> Result<Option<String>> {
         Ok(None)
     }
-
-    /// The internet radio stations the account keeps on its server. Only a provider with the
-    /// `radio_stations` capability lists any.
-    async fn radio_stations(&self) -> Result<Vec<RadioStation>> {
-        Ok(Vec::new())
-    }
-
-    /// Adds a station to the account's server, for a provider with `radio_stations`.
-    async fn add_radio_station(&self, _draft: &StationDraft) -> Result<()> {
-        anyhow::bail!("this provider keeps no radio stations")
-    }
-
-    /// Replaces the name, address and website of the station `id` on the account's server.
-    async fn edit_radio_station(&self, _id: &str, _draft: &StationDraft) -> Result<()> {
-        anyhow::bail!("this provider keeps no radio stations")
-    }
-
-    /// Removes the station `id` from the account's server.
-    async fn remove_radio_station(&self, _id: &str) -> Result<()> {
-        anyhow::bail!("this provider keeps no radio stations")
-    }
 }
 
 #[async_trait]
@@ -680,7 +538,7 @@ pub struct Ask {
 }
 
 /// How good a stream to ask a streaming service for. Each provider lists the levels it serves in
-/// [`Capabilities::qualities`], plays any other level as the nearest of those through
+/// [`features::Qualities`], plays any other level as the nearest of those through
 /// [`Quality::within`], and steps further down by itself when the account or the track has
 /// nothing at that level.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -910,6 +768,11 @@ pub enum PlaybackEvent {
     },
     Refused,
     Gated,
+    /// The account's plan streams no full tracks, so no track of this provider will load until
+    /// the account changes. `upgrade` is the provider's page for a plan that does.
+    Unsubscribed {
+        upgrade: &'static str,
+    },
     /// The provider refuses the network the app connects from, so no track will load until the
     /// network changes.
     Blocked,
@@ -1018,6 +881,12 @@ pub trait Player: Send + Sync {
         self.downloaded(track_id)
     }
 
+    /// Whether the player sounds through a program of its own that stays on the device it opened
+    /// when the system's default output moves. The caller rebuilds such a player to follow it.
+    fn keeps_device(&self) -> bool {
+        false
+    }
+
     /// Removes the download of a track.
     fn discard(&self, _track_id: &str) {}
 
@@ -1122,136 +991,14 @@ pub enum Catalog {
     Editable,
 }
 
-/// What a provider can do beyond listing and playing, so a control it has no answer for is
-/// never put in front of the listener.
-///
-/// This is about the service, not the account: something a provider simply does not have, like
-/// a station Apple Music will not list or a play count Deezer does not keep. A capability that
-/// is off hides its button, its menu item and its column, rather than showing one that fails
-/// when pressed. A provider that gains one flips a flag here and the UI follows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Capabilities {
-    /// The listener can follow and unfollow an artist.
-    pub follow_artists: bool,
-    /// The provider can list new releases from the listener's followed artists.
-    pub new_releases: bool,
-    /// A track can seed a station, which is what fills the queue behind it.
-    pub radio: bool,
-    /// The collections the provider builds a radio from itself, through
-    /// `MusicApi::collection_radio`. Any other collection's radio is blended from the track
-    /// radios of a few of its songs, so this only picks the better source where `radio` is on.
-    pub collection_radio: &'static [RadioSeed],
-    /// Tracks carry a play count worth a column of its own.
-    pub playcounts: bool,
-    /// The provider keeps sidebar pins of its own, listed by `pin_targets` and changed
-    /// through `set_pinned`. Off, a pin lives in Sonora's settings alone.
-    pub pins: bool,
-    /// The server converts tracks on request, as [`Transcode`] asks.
-    pub transcode: bool,
-    /// The listener can give an owned playlist a cover of their own through
-    /// `set_playlist_cover`, and take it off again.
-    pub playlist_covers: bool,
-    /// The listener can create a smart playlist and change an owned one's rules, through
-    /// `create_smart_playlist` and `update_smart_playlist`. Off, the rule editor stays
-    /// hidden rather than saving nowhere.
-    pub smart_playlists: bool,
-    /// The account keeps internet radio stations on its server, listed by `radio_stations` and
-    /// changed through `add_radio_station`, `edit_radio_station` and `remove_radio_station`.
-    /// Stations of Sonora's own play with any provider, so this only says where new ones go.
-    pub radio_stations: bool,
-    /// The listener can move tracks within an owned playlist through `reorder_playlist`,
-    /// and the provider keeps the new order.
-    pub playlist_order: bool,
-    /// Played tracks can be kept in the [`vault`], so playing one again downloads nothing.
-    pub keeps: bool,
-    /// Tracks can be downloaded. Whether a download then plays with no network is up to the
-    /// player, through [`Player::plays_offline`].
-    pub downloads: bool,
-    /// Downloads are kept as plain audio files another player opens, in a folder the listener
-    /// can open. Only a service whose bytes carry no protection of their own does this.
-    pub plain_downloads: bool,
-    /// The stream levels the service serves, best first. Empty when there is nothing to choose
-    /// between, so the setting stays hidden.
-    pub qualities: &'static [Offer],
-    /// For a service that refuses a burst of downloads, the pause between them once it has refused
-    /// one. Such a service downloads one track at a time, with no pause until it first refuses.
-    /// Zero lets downloads run side by side.
-    pub download_gap: Duration,
-    /// Set when the library's Songs page comes in the order its songs were added but carries
-    /// no date for each, saying which end is newest. The page then sorts by Date added through
-    /// that order and shows no Date added column. None when the songs have dates of their own
-    /// or come in some other order.
-    pub song_arrival: Option<Arrival>,
-    /// The same, for the songs of a playlist the listener owns. Anyone else's playlist keeps
-    /// the order its curator gave it.
-    pub playlist_arrival: Option<Arrival>,
-    /// A playlist can be made public or private. A service whose playlists have no such setting
-    /// leaves this off, and the menu item that changes it is never shown.
-    pub playlist_visibility: bool,
-    /// The server can create public share links on request, as Navidrome does.
-    pub server_shares: bool,
-}
-
-impl Capabilities {
-    /// What a full streaming service offers. Pins of the provider's own are not among them,
-    /// since only Spotify and Apple Music keep any. Converting on request is not either, since
-    /// only Subsonic does it. Playlist covers, order, smart playlists, radio stations and
-    /// server shares are left for each provider to turn on.
-    pub const ALL: Self = Self {
-        follow_artists: true,
-        new_releases: false,
-        radio: true,
-        collection_radio: &[],
-        playcounts: true,
-        pins: false,
-        transcode: false,
-        playlist_covers: false,
-        smart_playlists: false,
-        radio_stations: false,
-        playlist_order: false,
-        keeps: true,
-        downloads: true,
-        plain_downloads: false,
-        qualities: &[],
-        download_gap: Duration::ZERO,
-        song_arrival: None,
-        playlist_arrival: None,
-        playlist_visibility: true,
-        server_shares: false,
-    };
-
-    /// Nothing beyond listing and playing.
-    pub const NONE: Self = Self {
-        follow_artists: false,
-        new_releases: false,
-        radio: false,
-        collection_radio: &[],
-        playcounts: false,
-        pins: false,
-        transcode: false,
-        playlist_covers: false,
-        smart_playlists: false,
-        radio_stations: false,
-        playlist_order: false,
-        keeps: false,
-        downloads: false,
-        plain_downloads: false,
-        qualities: &[],
-        download_gap: Duration::ZERO,
-        song_arrival: None,
-        playlist_arrival: None,
-        playlist_visibility: false,
-        server_shares: false,
-    };
-}
-
 pub struct ProviderSession {
     pub profile: UserProfile,
     pub api: Arc<dyn MusicApi>,
     pub playback: Arc<dyn PlaybackFactory>,
     pub shape: Shape,
     pub authenticated: bool,
-    pub capabilities: Capabilities,
+    /// What the provider can do beyond listing and playing, fixed for the session's lifetime.
+    pub features: Features,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1296,6 +1043,22 @@ impl std::fmt::Display for Throttled {
 }
 
 impl std::error::Error for Throttled {}
+
+/// A provider refusing to stream full tracks because the account's plan does not include them.
+/// Every other track fails the same way, so the engine reports it once and playback stops.
+/// `upgrade` is the provider's page for a plan that does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Unsubscribed {
+    pub upgrade: &'static str,
+}
+
+impl std::fmt::Display for Unsubscribed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the account's plan streams no full tracks")
+    }
+}
+
+impl std::error::Error for Unsubscribed {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SignInFailure(pub SignInProblem);

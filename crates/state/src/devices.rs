@@ -9,19 +9,26 @@ use music::connect::{
     Collection, Command, Connect, Device, Elsewhere, Event, Invite, Jam, Naming, QueuedTrack,
     Request, Roster, Snapshot, Start,
 };
-use music::{Capabilities, Contributor, MusicApi, Track};
+use music::features::Radio;
+use music::{Contributor, Features, MusicApi, Track};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use crate::queue::Reach;
 use crate::{
     AppSettings, ConnectName, Io, Library, Origin, Outcome, Playback, Queue, QueueKind,
-    QueuePosition, QueueSections, Session, SessionEvent, Toasts, Whence,
+    QueuePosition, QueueSections, Session, SessionEvent, Shelf, Toasts, Whence,
 };
 
 /// Librespot's 80-track report window avoids overloading Spotify's web player.
 const UPCOMING: usize = 80;
 /// Match librespot’s recent-history window; the local queue retains its longer history.
 const PREVIOUS: usize = 10;
+/// How far the clock may stray from the last report before a position report is passed on,
+/// the slack `Snapshot::change` allows.
+const REPORT_SLACK: Duration = Duration::from_secs(2);
+/// How many people read from their profiles are remembered. A Jam names a handful, and one
+/// forgotten past this is only read again.
+const KEPT_PEOPLE: usize = 256;
 /// Resolving a queue should not fan out into a request for every track at once.
 const QUEUE_READS: usize = 8;
 const REMOTE_TRACKS: usize = 25;
@@ -121,7 +128,12 @@ impl Devices {
         .detach();
         // the report to the other devices also follows the position as it moves
         let ticks = playback.read(cx).ticks().clone();
-        cx.observe(&ticks, |this, _, cx| this.publish(cx)).detach();
+        cx.observe(&ticks, |this, _, cx| {
+            if !this.steady(cx) {
+                this.publish(cx);
+            }
+        })
+        .detach();
         cx.observe(&queue, |this, _, cx| this.publish(cx)).detach();
         cx.observe(&settings, |this, _, cx| this.apply(cx)).detach();
 
@@ -310,7 +322,8 @@ impl Devices {
     pub(crate) fn queue_tracks(&self, position: QueuePosition) -> Option<Track> {
         let listed = self.queue_row(position)?;
         let mut track = self.listed.get(&listed.id)?.clone();
-        track.added_by = listed.added_by.as_deref().and_then(|id| self.known(id));
+        let added_by = listed.added_by.as_deref().and_then(|id| self.known(id));
+        track.meta.edit(|meta| meta.added_by = added_by);
         Some(track)
     }
 
@@ -371,6 +384,16 @@ impl Devices {
             name: member.name.clone(),
             avatar: member.image.clone(),
         }))
+    }
+
+    /// Remembers the people read from their profiles, starting over once `KEPT_PEOPLE` are
+    /// known.
+    fn meet(&mut self, people: impl IntoIterator<Item = (String, Arc<Contributor>)>) {
+        let people = people.into_iter();
+        if self.people.len() + people.size_hint().0 > KEPT_PEOPLE {
+            self.people.clear();
+        }
+        self.people.extend(people);
     }
 
     /// The person a provider id names, by the Jam's members or a profile already read, when
@@ -748,8 +771,8 @@ impl Devices {
                 Origin::album(id),
                 self.listed
                     .get(&playing.id)
-                    .filter(|track| track.album_id.as_ref() == Some(id))
-                    .map(|track| track.album.as_str()),
+                    .filter(|track| track.album_id.as_deref() == Some(id.as_str()))
+                    .map(|track| &*track.album),
             ),
             Collection::Playlist(id) => (
                 Origin::playlist(id),
@@ -827,7 +850,7 @@ impl Devices {
                 // a read that never finished counts as failed, so it is not asked for at once
                 let (read, people) = read.unwrap_or_default();
                 this.listed.extend(read);
-                this.people.extend(people);
+                this.meet(people);
                 let unreadable: Vec<_> = asked
                     .into_iter()
                     .filter(|id| !this.readable(id) && !this.people.contains_key(id))
@@ -915,15 +938,19 @@ impl Devices {
         };
         let key = id.clone();
         let slot = id.clone();
-        let stranger = added_by.clone().filter(|adder| self.known(adder).is_none());
+        // someone known now stays named, even if the people kept start over during the read
+        let known = added_by.as_deref().and_then(|adder| self.known(adder));
+        let stranger = added_by.clone().filter(|_| known.is_none());
         let task = self.io.load(
             read_track(client, id, stranger),
             move |this, found, cx| {
                 this.queuing.remove(&key);
                 match found {
                     Ok((mut track, person)) => {
-                        this.people.extend(person);
-                        track.added_by = added_by.as_deref().and_then(|id| this.known(id));
+                        this.meet(person);
+                        let added_by =
+                            known.or_else(|| added_by.as_deref().and_then(|id| this.known(id)));
+                        track.meta.edit(|meta| meta.added_by = added_by);
                         this.here(cx, |playback, cx| playback.enqueue(track, cx))
                     }
                     Err(error) => log::warn!("connect: cannot queue {key}: {error:#}"),
@@ -1019,7 +1046,7 @@ impl Devices {
         let Some(client) = self.session.read(cx).client() else {
             return;
         };
-        let capabilities = self.session.read(cx).capabilities();
+        let features = self.session.read(cx).features_of(Shelf::Streaming).clone();
         let state = start.state.clone();
         let restart = start.restart;
         let reach = match restart {
@@ -1039,7 +1066,7 @@ impl Devices {
                 .filter_map(|track| Some((track.id.clone()?, track.clone()))),
         );
         self.changing = Some(self.io.load(
-            load(client, capabilities, start, known),
+            load(client, features, start, known),
             move |this, loaded, cx| {
                 this.changing = None;
                 let moved = match restart {
@@ -1129,6 +1156,17 @@ impl Devices {
         self.sent = Some(now.clone());
         link.send(Request::Publish(Some(now)));
         cx.notify();
+    }
+
+    /// Checks whether the position still agrees with the last Connect snapshot within the allowed slack.
+    /// The playback and queue observers publish other changes.
+    fn steady(&self, cx: &App) -> bool {
+        let Some(sent) = self.sent.as_ref() else {
+            return false;
+        };
+        let playback = self.playback.read(cx);
+        sent.playing == playback.wants_playing()
+            && playback.live_position().abs_diff(sent.live_position()) <= REPORT_SLACK
     }
 
     /// The local queue and playback as a snapshot, regardless of who has playback.
@@ -1248,11 +1286,11 @@ async fn person(client: &dyn MusicApi, id: String) -> Option<(String, Arc<Contri
 }
 
 /// Reads in what a start names: the collection if it has one the track is in, otherwise the
-/// track and the tracks that follow it. `capabilities` are the provider's, which pick where a
+/// track and the tracks that follow it. `features` are the provider's, which pick where a
 /// collection's radio comes from.
 async fn load(
     client: Arc<dyn MusicApi>,
-    capabilities: Capabilities,
+    features: Features,
     start: Start,
     mut known: HashMap<String, Track>,
 ) -> Result<(Vec<Track>, usize, Option<Origin>, Option<RemoteWindow>)> {
@@ -1273,18 +1311,21 @@ async fn load(
             Some(Collection::Saved) => (client.saved_tracks().await?, Some(Origin::saved())),
             // a radio that was refused elsewhere plays here: its seed, then what the station brings
             Some(Collection::Radio(id)) => {
-                let mut tracks = client
-                    .track_radio(id, None)
-                    .await
-                    .map(|(tracks, _)| tracks)
-                    .unwrap_or_default();
+                let mut tracks = match features.get::<dyn Radio>() {
+                    Some(radio) => radio
+                        .track_radio(id, None)
+                        .await
+                        .map(|(tracks, _)| tracks)
+                        .unwrap_or_default(),
+                    None => Vec::new(),
+                };
                 tracks.retain(|track| track.playable && track.id.as_deref() != Some(id));
                 tracks.insert(0, client.track(id).await?);
                 (tracks, Some(Origin::radio(id)))
             }
             Some(Collection::CollectionRadio(seed, id)) => {
                 let origin = Origin::collection_radio(*seed, id);
-                let (tracks, _) = origin.load(&*client, capabilities).await?;
+                let (tracks, _) = origin.load(&*client, &features).await?;
                 (tracks, Some(origin))
             }
             None => (Vec::new(), None),

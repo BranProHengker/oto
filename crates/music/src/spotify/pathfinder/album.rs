@@ -6,7 +6,7 @@ use serde::Deserialize;
 
 use super::query;
 use crate::spotify::wire;
-use crate::{Album, AlbumDetail, ArtistRef, ReleaseType, Track};
+use crate::{Album, AlbumDetail, ArtistRef, Meta, ReleaseType, Track, TrackMeta};
 
 const PAGE_LIMIT: usize = 50;
 const ALBUM_PREFIX: &str = "spotify:album:";
@@ -167,6 +167,7 @@ pub(crate) async fn album(session: &Session, album_id: &str) -> Result<AlbumDeta
             return Ok(AlbumDetail {
                 album: album.context("album Pathfinder response has no album")?,
                 tracks,
+                release_at: None,
             });
         };
         offset = next;
@@ -249,24 +250,23 @@ fn track_from(track: PathTrack, album: &Album) -> Result<Track> {
         name: non_empty(&track.name).unwrap_or(UNKNOWN).to_owned(),
         subtitle_len: 0,
         playable: track.playability.playable,
-        artists,
-        artist_refs,
-        album: album.name.clone(),
-        album_artist: album.artists.clone(),
-        album_id: Some(album.id.clone()),
-        cover: album.cover.clone(),
+        artists: artists.into(),
+        artist_refs: artist_refs.into(),
+        album: album.name.as_str().into(),
+        album_artist: album.artists.as_str().into(),
+        album_id: Some(album.id.as_str().into()),
+        cover: album.cover.as_deref().map(Into::into),
         duration: Duration::from_millis(track.duration.milliseconds),
         added_at: None,
-        added_by: None,
-        playcount,
         popularity: 0,
         explicit: track.content_rating.label == "EXPLICIT",
         track_number: track.track_number,
         disc_number: track.disc_number,
         tags: Vec::new(),
-        languages: Vec::new(),
-        credits: Vec::new(),
-        format: None,
+        meta: Meta::from(TrackMeta {
+            playcount,
+            ..TrackMeta::default()
+        }),
     })
 }
 
@@ -346,7 +346,7 @@ mod tests {
         assert_eq!(page.items, 1);
         assert_eq!(page.total, 2);
         assert_eq!(page.tracks[0].id.as_deref(), Some("abc123"));
-        assert_eq!(page.tracks[0].playcount, Some(462_537_503));
+        assert_eq!(page.tracks[0].meta.playcount, Some(462_537_503));
         assert!(page.tracks[0].playable);
         assert!(page.tracks[0].explicit);
     }
@@ -381,7 +381,7 @@ mod tests {
         };
         let track = track_from(track, &album).unwrap();
         assert_eq!(track.id.as_deref(), Some("base62id"));
-        assert_eq!(track.playcount, Some(1_234));
+        assert_eq!(track.meta.playcount, Some(1_234));
     }
 
     #[test]

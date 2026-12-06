@@ -117,8 +117,8 @@ impl SongView {
                 .as_ref()
                 .is_some_and(|url| url.starts_with("file://"));
         match local {
-            true => track.cover.clone().or(album_cover),
-            false => album_cover.or_else(|| track.cover.clone()),
+            true => track.cover.as_deref().map(str::to_owned).or(album_cover),
+            false => album_cover.or_else(|| track.cover.as_deref().map(str::to_owned)),
         }
     }
 
@@ -145,7 +145,7 @@ impl SongView {
 
         let mut meta = HeroMetaStrip::new().item(cells::artist_links(
             "song-artists",
-            track.artist_refs.clone(),
+            &track.artist_refs,
             track.artists.clone(),
             theme.muted_foreground,
         ));
@@ -227,7 +227,7 @@ impl SongView {
         let album = self.detail.read(cx).album();
         let album_name = album
             .map(|detail| detail.album.name.clone())
-            .unwrap_or_else(|| track.album.clone());
+            .unwrap_or_else(|| track.album.to_string());
         let release = album
             .map(|detail| detail.album.release_date.clone())
             .unwrap_or_default();
@@ -305,7 +305,7 @@ impl SongView {
 
     fn credits(&self, track: &Track, cx: &Context<Self>) -> AnyElement {
         let theme = *cx.theme();
-        let rows: Vec<_> = if track.credits.is_empty() {
+        let rows: Vec<_> = if track.meta.credits.is_empty() {
             track
                 .artist_refs
                 .iter()
@@ -316,7 +316,7 @@ impl SongView {
                 })
                 .collect()
         } else {
-            track.credits.clone()
+            track.meta.credits.clone()
         };
         let portraits = self.detail.read(cx).portraits().clone();
         InfoCard::new(t!("song-credits"))
@@ -341,8 +341,12 @@ impl SongView {
                         // unlinked row has no node of its own and exposes each line instead.
                         let linked = credit.id.is_some();
                         let line = |id: (&'static str, usize), text: SharedString| match linked {
-                            true => div().id(id).child(text),
-                            false => ui::spoken(id, text),
+                            true => div().id(id).child(ui::ClippedText::new("text", text)),
+                            false => div()
+                                .id(id)
+                                .role(Role::Label)
+                                .aria_value(text.clone())
+                                .child(ui::ClippedText::new("text", text)),
                         };
                         let row = div()
                             .flex()
@@ -397,10 +401,11 @@ impl SongView {
     fn discovery(&self, track: &Track, cx: &Context<Self>) -> AnyElement {
         let theme = *cx.theme();
         let tags = track.tags.clone();
-        let languages = match track.languages.is_empty() {
+        let languages = match track.meta.languages.is_empty() {
             true => t!("common-not-provided"),
             false => SharedString::from(
                 track
+                    .meta
                     .languages
                     .iter()
                     .map(|language| Self::language_label(language))

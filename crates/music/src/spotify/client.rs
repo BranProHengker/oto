@@ -1,7 +1,10 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use crate::connect::Connect;
+use crate::connect::{Connect, Pairing};
+use crate::features::{
+    CollectionRadio, NewReleases, Pins, PlaylistCovers, PlaylistOrder, PlaylistVisibility, Radio,
+};
 use crate::{MediaKind, MusicApi, escape};
 use anyhow::{Context as _, Result};
 use async_trait::async_trait;
@@ -10,13 +13,13 @@ use librespot_protocol::playlist4_external::SelectedListContent as RootList;
 use protobuf::Message as _;
 
 use crate::spotify::{
-    albums, artists, collection, collection2, pathfinder, playlists, profiles, radio, search,
+    albums, artists, auth, collection, collection2, pathfinder, playlists, profiles, radio, search,
     streams, wire,
 };
 use crate::{
     Album, AlbumCatalogue, AlbumDetail, Artist, ArtistCatalogue, ArtistProfile, CoverSize, Genre,
-    GenreDetail, GenreItem, GenreSection, HomeFeed, Playlist, PlaylistDetail, RadioSeed,
-    SUGGESTIONS, SavedArtist, Stream, Track, UserDetail, UserProfile,
+    GenreDetail, GenreItem, GenreSection, HomeFeed, PinOutcome, PinTarget, PinTargetKind, Playlist,
+    PlaylistDetail, RadioSeed, SUGGESTIONS, SavedArtist, Stream, Track, UserDetail, UserProfile,
 };
 
 const MADE_FOR_YOU: &str = "0JQ5DAt0tbjZptfcdMSKl3";
@@ -45,6 +48,10 @@ impl MusicApi for LibrespotClient {
 
     fn connect(&self) -> Option<Arc<Connect>> {
         Some(self.connect.clone())
+    }
+
+    async fn pairing_code(&self, pairing: &Pairing) -> Result<String> {
+        auth::pairing_code(&self.session, pairing).await
     }
 
     async fn streamed(&self, stream: Stream) -> Result<()> {
@@ -82,15 +89,6 @@ impl MusicApi for LibrespotClient {
 
     async fn artist_catalogue(&self, artist_id: &str, known: &[Track]) -> Result<ArtistCatalogue> {
         artists::catalogue(&self.session, artist_id, known.to_vec()).await
-    }
-
-    async fn releases_since(
-        &self,
-        artist_ids: &[String],
-        since: jiff::civil::Date,
-        appearances: bool,
-    ) -> Result<Vec<Result<(ArtistCatalogue, bool)>>> {
-        artists::releases_since(&self.session, artist_ids, since, appearances).await
     }
 
     async fn artist_tracks(&self, artist_id: &str) -> Result<Vec<Track>> {
@@ -188,26 +186,6 @@ impl MusicApi for LibrespotClient {
         playlists::playlist_tracks(&self.session, playlist_id).await
     }
 
-    async fn track_radio(
-        &self,
-        track_id: &str,
-        _from: Option<&str>,
-    ) -> Result<(Vec<Track>, Option<String>)> {
-        Ok((radio::track_radio(&self.session, track_id).await?, None))
-    }
-
-    async fn collection_radio(
-        &self,
-        seed: RadioSeed,
-        id: &str,
-        _from: Option<&str>,
-    ) -> Result<(Vec<Track>, Option<String>)> {
-        Ok((
-            radio::collection_radio(&self.session, seed, id).await?,
-            None,
-        ))
-    }
-
     async fn search(&self, query: &str) -> Result<Vec<Track>> {
         search::search(&self.session, query).await
     }
@@ -276,37 +254,12 @@ impl MusicApi for LibrespotClient {
         playlists::add_to_library(&self.session, playlist_id).await
     }
 
-    async fn set_playlist_public(&self, playlist_id: &str, public: bool) -> Result<()> {
-        playlists::set_public(&self.session, playlist_id, public).await
-    }
-
-    async fn set_playlist_cover(&self, playlist_id: &str, image: Option<&[u8]>) -> Result<()> {
-        playlists::set_cover(&self.session, playlist_id, image).await
-    }
-
     async fn add_track_to_playlist(&self, playlist_id: &str, track_id: &str) -> Result<()> {
         playlists::add_track(&self.session, playlist_id, track_id).await
     }
 
     async fn remove_track_from_playlist(&self, playlist_id: &str, track_id: &str) -> Result<()> {
         playlists::remove_track(&self.session, playlist_id, track_id).await
-    }
-
-    async fn reorder_playlist(
-        &self,
-        playlist_id: &str,
-        seen: &[String],
-        wanted: &[String],
-    ) -> Result<()> {
-        playlists::reorder(&self.session, playlist_id, seen, wanted).await
-    }
-
-    async fn set_pinned(&self, uri: &str, pinned: bool) -> Result<crate::PinOutcome> {
-        pathfinder::set_pinned(&self.session, uri, pinned).await
-    }
-
-    async fn pin_targets(&self) -> Result<Option<Vec<crate::PinTarget>>> {
-        pathfinder::library(&self.session).await.map(Some)
     }
 
     async fn playlists(&self) -> Result<Vec<Playlist>> {
@@ -352,6 +305,100 @@ impl MusicApi for LibrespotClient {
         }
 
         Ok(playlists)
+    }
+}
+
+#[async_trait]
+impl NewReleases for LibrespotClient {
+    async fn releases_since(
+        &self,
+        artist_ids: &[String],
+        since: jiff::civil::Date,
+        appearances: bool,
+    ) -> Result<Vec<Result<(ArtistCatalogue, bool)>>> {
+        artists::releases_since(&self.session, artist_ids, since, appearances).await
+    }
+}
+
+#[async_trait]
+impl Radio for LibrespotClient {
+    async fn track_radio(
+        &self,
+        track_id: &str,
+        _from: Option<&str>,
+    ) -> Result<(Vec<Track>, Option<String>)> {
+        Ok((radio::track_radio(&self.session, track_id).await?, None))
+    }
+}
+
+#[async_trait]
+impl CollectionRadio for LibrespotClient {
+    fn seeds(&self) -> &'static [RadioSeed] {
+        &[RadioSeed::Album, RadioSeed::Playlist, RadioSeed::Artist]
+    }
+
+    async fn collection_radio(
+        &self,
+        seed: RadioSeed,
+        id: &str,
+        _from: Option<&str>,
+    ) -> Result<(Vec<Track>, Option<String>)> {
+        Ok((
+            radio::collection_radio(&self.session, seed, id).await?,
+            None,
+        ))
+    }
+}
+
+#[async_trait]
+impl PlaylistVisibility for LibrespotClient {
+    async fn set_playlist_public(&self, playlist_id: &str, public: bool) -> Result<()> {
+        playlists::set_public(&self.session, playlist_id, public).await
+    }
+}
+
+#[async_trait]
+impl PlaylistCovers for LibrespotClient {
+    async fn edit_playlist_appearance(
+        &self,
+        playlist_id: &str,
+        name: Option<&str>,
+        image: Option<&[u8]>,
+    ) -> Result<Option<String>> {
+        playlists::edit_appearance(&self.session, playlist_id, name, image).await
+    }
+}
+
+#[async_trait]
+impl PlaylistOrder for LibrespotClient {
+    async fn reorder_playlist(
+        &self,
+        playlist_id: &str,
+        seen: &[String],
+        wanted: &[String],
+    ) -> Result<()> {
+        playlists::reorder(&self.session, playlist_id, seen, wanted).await
+    }
+}
+
+#[async_trait]
+impl Pins for LibrespotClient {
+    async fn set_pinned(&self, uri: &str, pinned: bool) -> Result<PinOutcome> {
+        pathfinder::set_pinned(&self.session, uri, pinned).await
+    }
+
+    async fn pin_targets(&self) -> Result<Vec<PinTarget>> {
+        pathfinder::library(&self.session).await
+    }
+
+    fn pin_uri(&self, kind: PinTargetKind, id: &str) -> Option<String> {
+        match kind {
+            PinTargetKind::Playlist => Some(format!("spotify:playlist:{id}")),
+            PinTargetKind::Album => Some(format!("spotify:album:{id}")),
+            PinTargetKind::Artist => Some(format!("spotify:artist:{id}")),
+            PinTargetKind::LikedSongs => Some("spotify:collection:tracks".to_owned()),
+            PinTargetKind::Audiobook | PinTargetKind::Show | PinTargetKind::Folder => None,
+        }
     }
 }
 

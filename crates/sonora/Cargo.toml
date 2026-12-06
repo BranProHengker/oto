@@ -16,6 +16,7 @@ hot-reload = ["gpui/hot-reload"]
 
 [dependencies]
 anyhow.workspace = true
+bytes.workspace = true
 cli.workspace = true
 dirs.workspace = true
 env_logger.workspace = true

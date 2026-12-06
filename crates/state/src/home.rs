@@ -508,30 +508,15 @@ mod tests {
         Track {
             id: Some(format!("track-{index}")),
             name: format!("Track {index}"),
-            subtitle_len: 0,
             playable,
-            artists: format!("Artist {artist}"),
-            artist_refs: vec![ArtistRef {
+            artists: format!("Artist {artist}").into(),
+            artist_refs: std::sync::Arc::from([ArtistRef {
                 name: format!("Artist {artist}"),
                 id: Some(format!("artist-{artist}")),
                 channel: false,
-            }],
-            album: String::new(),
-            album_artist: String::new(),
-            album_id: None,
-            cover: None,
+            }]),
             duration: Duration::from_secs(180),
-            added_at: None,
-            added_by: None,
-            playcount: None,
-            popularity: 0,
-            explicit: false,
-            track_number: 0,
-            disc_number: 0,
-            tags: Vec::new(),
-            languages: Vec::new(),
-            credits: Vec::new(),
-            format: None,
+            ..Default::default()
         }
     }
 

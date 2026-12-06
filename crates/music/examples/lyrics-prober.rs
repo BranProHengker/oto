@@ -44,8 +44,8 @@ async fn main() -> Result<()> {
     let (track, provider) = resolve(&link).await?;
     let query = LyricsQuery {
         title: track.name.clone(),
-        artist: track.artists.clone(),
-        album: (!track.album.is_empty()).then(|| track.album.clone()),
+        artist: track.artists.to_string(),
+        album: (!track.album.is_empty()).then(|| track.album.to_string()),
         duration: track.duration,
         track: track.id.clone().map(|id| TrackKey { provider, id }),
     };

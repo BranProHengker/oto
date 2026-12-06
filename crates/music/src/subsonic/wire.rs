@@ -3,7 +3,8 @@ use std::time::Duration;
 use opensubsonic::data::{AlbumId3, ArtistId3, Child, RecordLabel};
 
 use crate::{
-    Album, ArtistRef, Playlist, ReleaseType, SavedArtist, Track, UserProfile, iso_8601_to_epoch,
+    Album, ArtistRef, Meta, Playlist, ReleaseType, SavedArtist, Track, TrackMeta, UserProfile,
+    iso_8601_to_epoch,
 };
 
 pub fn track(song: Child, cover: Option<String>) -> Track {
@@ -22,57 +23,40 @@ pub fn track(song: Child, cover: Option<String>) -> Track {
         song.artists.as_ref(),
         song.display_artist,
     );
-    let format = match (
+    let _ = (
         song.suffix.as_deref(),
         song.bit_depth,
         song.sampling_rate,
         song.bit_rate,
-    ) {
-        (Some(ext), Some(depth), Some(rate), _) if depth > 0 && rate > 0 => {
-            let khz = if rate % 1000 == 0 {
-                format!("{} kHz", rate / 1000)
-            } else {
-                format!("{:.1} kHz", rate as f64 / 1000.0)
-            };
-            Some(format!("{} {depth}-bit / {khz}", ext.to_uppercase()))
-        }
-        (Some(ext), _, Some(rate), Some(kbps)) if kbps > 0 && rate > 0 => {
-            let khz = if rate % 1000 == 0 {
-                format!("{} kHz", rate / 1000)
-            } else {
-                format!("{:.1} kHz", rate as f64 / 1000.0)
-            };
-            Some(format!("{} {kbps} kbps ({khz})", ext.to_uppercase()))
-        }
-        (Some(ext), _, _, Some(kbps)) if kbps > 0 => {
-            Some(format!("{} {kbps} kbps", ext.to_uppercase()))
-        }
-        (Some(ext), _, _, _) => Some(ext.to_uppercase()),
-        _ => None,
-    };
+    );
     Track {
         id: Some(song.id.clone()),
         name: song.title,
         subtitle_len: 0,
         playable: !song.is_video.unwrap_or(false),
-        artists,
-        artist_refs,
-        album: song.album.unwrap_or_default(),
-        album_artist,
-        album_id: song.album_id.filter(|id| !id.is_empty()),
-        cover,
+        artists: artists.into(),
+        artist_refs: artist_refs.into(),
+        album: song.album.unwrap_or_default().into(),
+        album_artist: album_artist.into(),
+        album_id: song.album_id.filter(|id| !id.is_empty()).map(Into::into),
+        cover: cover.map(Into::into),
         duration: Duration::from_secs(song.duration.unwrap_or(0).max(0) as u64),
         added_at: iso_8601_to_epoch(song.created.as_deref()),
-        added_by: None,
-        playcount: song.play_count.map(|count| count as u64),
         popularity: 0,
         explicit: song.explicit_status.as_deref() == Some("explicit"),
         track_number: song.track.unwrap_or(0).max(0) as u32,
         disc_number: song.disc_number.unwrap_or(1).max(1) as u32,
         tags: Vec::new(),
-        languages: Vec::new(),
-        credits: Vec::new(),
-        format,
+        meta: Meta::from(TrackMeta {
+            playcount: song.play_count.map(|count| count as u64),
+            work: song
+                .works
+                .unwrap_or_default()
+                .into_iter()
+                .map(|work| work.name.trim().to_owned())
+                .find(|name| !name.is_empty()),
+            ..TrackMeta::default()
+        }),
     }
 }
 
@@ -233,20 +217,20 @@ mod tests {
             song(serde_json::json!({ "displayAlbumArtist": "New Order" })),
             None,
         );
-        assert_eq!(shown.album_artist, "New Order");
+        assert_eq!(&*shown.album_artist, "New Order");
         let listed = serde_json::json!({ "albumArtists": [{ "id": "a", "name": "New Order" }] });
-        assert_eq!(track(song(listed), None).album_artist, "New Order");
+        assert_eq!(&*track(song(listed), None).album_artist, "New Order");
         let blank = serde_json::json!({
             "displayAlbumArtist": " ",
             "albumArtists": [{ "id": "a", "name": "New Order" }],
         });
-        assert_eq!(track(song(blank), None).album_artist, "New Order");
+        assert_eq!(&*track(song(blank), None).album_artist, "New Order");
     }
 
     #[test]
     fn a_plain_subsonic_song_leaves_the_album_artist_empty() {
         let plain = track(song(serde_json::json!({})), None);
-        assert_eq!(plain.album_artist, "");
-        assert_eq!(plain.artists, "New Order, Arthur Baker");
+        assert_eq!(&*plain.album_artist, "");
+        assert_eq!(&*plain.artists, "New Order, Arthur Baker");
     }
 }

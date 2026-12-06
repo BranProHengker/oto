@@ -7,7 +7,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::{
-    AccountChoice, Album, ArtistRef, Genre, GenreItem, GenreSection, Playlist, ReleaseType,
+    AccountChoice, Album, ArtistRef, Genre, GenreItem, GenreSection, Meta, Playlist, ReleaseType,
     SavedArtist, Track, UserProfile, calendar, escape,
 };
 
@@ -120,6 +120,25 @@ pub fn image(kind: &str, md5: Option<&str>, size: u32) -> Option<String> {
     ))
 }
 
+/// Chooses a smaller square size that still covers `edge` for a supported Deezer image URL.
+/// Returns `None` if no smaller size applies.
+pub fn thumbnail_at(url: &str, edge: u32) -> Option<String> {
+    let (host, path) = url.strip_prefix("https://")?.split_once('/')?;
+    if !matches!(host, "cdn-images.dzcdn.net" | "e-cdns-images.dzcdn.net") {
+        return None;
+    }
+    let (folder, file) = path.strip_prefix("images/")?.rsplit_once('/')?;
+    let (sides, tail) = file.split_once('-')?;
+    let (width, height) = sides.split_once('x')?;
+    if width != height || !tail.ends_with(".jpg") {
+        return None;
+    }
+    let side = crate::cover::thumbnail_side(edge, width.parse().ok()?)?;
+    Some(format!(
+        "https://{host}/images/{folder}/{side}x{side}-{tail}"
+    ))
+}
+
 /// Whether a picture field is the hash an image url is built from. The public api answers
 /// several of them with a link to the image instead, and a link cannot stand in for a hash.
 /// A collage is several hashes joined by `-`, so each part is checked on its own.
@@ -141,12 +160,37 @@ fn artist_picture(value: &Value, size: u32) -> Option<String> {
     image("artist", md5, size).or_else(|| text(value, &["picture_big"]).map(str::to_owned))
 }
 
+/// Every artist a track credits, joined for display and as refs. A gateway track lists them
+/// with their ids under ARTISTS and a full public-api track under `contributors`, so those come
+/// first. The contributor names, then the single artist, cover listings that carry neither.
 fn artists_of(value: &Value) -> (String, Vec<ArtistRef>) {
-    // a public-api track carries one `artist` object; a gateway track carries ART_NAME plus
-    // optionally a SNG_CONTRIBUTORS.mainartist list
+    let listed: Vec<ArtistRef> = ["ARTISTS", "contributors"]
+        .iter()
+        .find_map(|key| value.get(key).and_then(Value::as_array))
+        .into_iter()
+        .flatten()
+        .filter_map(|artist| {
+            Some(ArtistRef {
+                name: plain(artist, &["ART_NAME", "name"])?,
+                id: artist
+                    .get("ART_ID")
+                    .or_else(|| artist.get("id"))
+                    .and_then(id),
+                channel: false,
+            })
+        })
+        .collect();
+    if !listed.is_empty() {
+        let names: Vec<&str> = listed.iter().map(|artist| artist.name.as_str()).collect();
+        return (names.join(", "), listed);
+    }
     if let Some(list) = value
         .get("SNG_CONTRIBUTORS")
-        .and_then(|contributors| contributors.get("mainartist"))
+        .and_then(|contributors| {
+            contributors
+                .get("main_artist")
+                .or_else(|| contributors.get("mainartist"))
+        })
         .and_then(Value::as_array)
         && !list.is_empty()
     {
@@ -248,32 +292,31 @@ pub fn track(value: &Value) -> Option<Track> {
                 .get("readable")
                 .map(|flag| flag.is_boolean())
                 .unwrap_or(false),
-        artists,
-        artist_refs,
+        artists: artists.into(),
+        artist_refs: artist_refs.into(),
         album: plain(&album, &["title"])
             .or_else(|| plain(value, &["ALB_TITLE"]))
-            .unwrap_or_default(),
+            .unwrap_or_default()
+            .into(),
         // a Deezer track names its own artists, never the album's
-        album_artist: String::new(),
+        album_artist: Default::default(),
         album_id: album
             .get("id")
             .and_then(id)
-            .or_else(|| value.get("ALB_ID").and_then(id)),
-        cover: cover(&album, 300).or_else(|| cover(value, 300)),
+            .or_else(|| value.get("ALB_ID").and_then(id))
+            .map(Into::into),
+        cover: cover(&album, 300)
+            .or_else(|| cover(value, 300))
+            .map(Into::into),
         duration: Duration::from_secs(number(value, &["DURATION", "duration"]).unwrap_or(0)),
         added_at: when(value, &["ADDED_AT", "time_add", "DATE_ADD"]),
-        added_by: None,
-        playcount: None,
         popularity: number(value, &["RANK", "rank", "RANK_SNG"])
             .map(|rank| (rank / 10_000).min(100) as u32)
             .unwrap_or(0),
         explicit: truthy(value, &["explicit_lyrics", "EXPLICIT_LYRICS"]),
         track_number: number(value, &["TRACK_NUMBER", "track_position"]).unwrap_or(0) as u32,
         disc_number: number(value, &["DISK_NUMBER", "disk_number"]).unwrap_or(1) as u32,
-        tags: Vec::new(),
-        languages: Vec::new(),
-        credits: Vec::new(),
-        format: None,
+        meta: Meta::default(),
         ..Track::default()
     };
     track.mark_subtitle(&subtitle);
@@ -292,13 +335,13 @@ pub fn track_list(value: &Value) -> Vec<Track> {
 /// out the album each track belongs to, so its title, id and cover come from the album.
 pub fn shelve(track: &mut Track, album: &Album) {
     if track.album.is_empty() {
-        track.album.clone_from(&album.name);
+        track.album = album.name.as_str().into();
     }
     if track.album_id.is_none() {
-        track.album_id = Some(album.id.clone());
+        track.album_id = Some(album.id.as_str().into());
     }
     if track.cover.is_none() {
-        track.cover.clone_from(&album.cover);
+        track.cover = album.cover.as_deref().map(Into::into);
     }
 }
 
@@ -567,4 +610,21 @@ pub fn explore(page: &Value) -> Vec<Genre> {
         .filter_map(channel)
         .filter(|genre| genre.id != "channels/podcasts")
         .collect()
+}
+
+/// When the songs a gateway tracklist still holds back unlock, in Unix seconds, while that is
+/// ahead. Deezer stamps the instant on the streaming rights of each held-back song.
+pub fn unlocks_at(songs: &Value) -> Option<i64> {
+    let now = jiff::Timestamp::now().as_second();
+    songs
+        .as_array()?
+        .iter()
+        .filter_map(|song| {
+            let rights = song.get("RIGHTS")?;
+            ["STREAM_SUB_TIMESTAMP", "STREAM_ADS_TIMESTAMP"]
+                .iter()
+                .find_map(|key| rights.get(key)?.as_i64())
+        })
+        .filter(|at| *at > now)
+        .max()
 }

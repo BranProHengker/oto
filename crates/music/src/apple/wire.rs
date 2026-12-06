@@ -26,8 +26,8 @@ use serde::de::{DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess,
 use serde_json::value::RawValue;
 
 use crate::{
-    Album, Artist, ArtistProfile, ArtistRef, PinTarget, PinTargetKind, Playlist, ReleaseType,
-    SavedArtist, Track, calendar,
+    Album, Artist, ArtistProfile, ArtistRef, Meta as TrackMetaModel, PinTarget, PinTargetKind,
+    Playlist, ReleaseType, SavedArtist, Track, UpcomingRelease, calendar,
 };
 
 /// The size artwork is asked to render at, and the larger one for a page header.
@@ -181,6 +181,8 @@ pub struct Attributes<'a> {
     pub track_count: Leaf<'a>,
     pub is_single: Leaf<'a>,
     pub is_compilation: Leaf<'a>,
+    /// Whether an album is announced but not out yet, which Apple sends as a pre-release.
+    pub is_prerelease: Leaf<'a>,
     pub can_edit: Leaf<'a>,
     pub has_collaboration: Leaf<'a>,
     pub is_public: Leaf<'a>,
@@ -323,6 +325,9 @@ pub struct Views<'a> {
     related_albums: Relation<'a>,
     #[serde(rename = "similar-artists", deserialize_with = "loose")]
     similar_artists: Relation<'a>,
+    /// The artist's newest release, which Apple puts here before it comes out too.
+    #[serde(rename = "latest-release", deserialize_with = "loose")]
+    latest_release: Relation<'a>,
 }
 
 /// The members of an object in the order Apple sent them, each read as `V`.
@@ -694,6 +699,7 @@ impl<'a> Views<'a> {
             "appears-on-albums" => &self.appears_on_albums,
             "related-albums" => &self.related_albums,
             "similar-artists" => &self.similar_artists,
+            "latest-release" => &self.latest_release,
             _ => return &[],
         };
         view.rows()
@@ -777,6 +783,29 @@ fn number(field: &Leaf) -> u32 {
 pub fn artwork(attributes: &Attributes, size: u32) -> Option<String> {
     let template = attributes.artwork.url.as_str()?;
     Some(sized(template, size, size))
+}
+
+/// Chooses a smaller square size that still covers `edge` for a supported Apple Music image URL.
+/// Returns `None` if no smaller size applies and preserves any signature in the query.
+pub fn thumbnail_at(url: &str, edge: u32) -> Option<String> {
+    let (host, _) = url.strip_prefix("https://")?.split_once('/')?;
+    if !host.ends_with(".mzstatic.com") {
+        return None;
+    }
+    let end = url.find('?').unwrap_or(url.len());
+    let start = url[..end].rfind('/')? + 1;
+    let (width, rest) = url[start..end].split_once('x')?;
+    let height = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    let (height, tail) = rest.split_at(height);
+    if width != height || !tail.contains('.') || !width.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let side = crate::cover::thumbnail_side(edge, width.parse().ok()?)?;
+    Some(format!(
+        "{}{side}x{side}{tail}{}",
+        &url[..start],
+        &url[end..]
+    ))
 }
 
 /// The first editorial picture of an artist that Apple sent, at no more than `BANNER` across
@@ -895,13 +924,13 @@ pub fn library_song(value: &Resource, root: &str) -> Option<Track> {
                     track.name = name;
                 }
                 if let Some(artists) = text(&own.artist_name) {
-                    track.artists = artists;
+                    track.artists = artists.into();
                 }
                 if let Some(album) = text(&own.album_name) {
-                    track.album = album;
+                    track.album = album.into();
                 }
                 if let Some(cover) = artwork(own, ART) {
-                    track.cover = Some(cover);
+                    track.cover = Some(cover.into());
                 }
                 if own.track_number.is_present() {
                     track.track_number = number(&own.track_number);
@@ -924,10 +953,10 @@ pub fn library_song(value: &Resource, root: &str) -> Option<Track> {
                     && (own_album_name.is_some_and(|name| catalog_album_name != Some(name))
                         || track.album_id.is_none())
                 {
-                    track.album_id = Some(library_album_id.to_owned());
+                    track.album_id = Some(library_album_id.into());
                 }
                 if track.artist_refs.iter().all(|artist| artist.id.is_none()) {
-                    track.artist_refs = artist_refs(value, own);
+                    track.artist_refs = artist_refs(value, own).into();
                 }
             }
             track
@@ -968,10 +997,25 @@ pub fn album(value: &Resource) -> Option<Album> {
     })
 }
 
-/// One library album, which opens through the catalog release it came from or its library id
-/// when not in the catalog. An album Apple says holds no songs and that has no catalog release
-/// is skipped. It is what stays behind after every song of it was removed, with a name and
-/// nothing else.
+/// When a pre-release album comes out, in Unix seconds, while that is still ahead. Apple gives
+/// only the day, and an album unlocks at midnight local time, so this is midnight of that day in
+/// the time zone of this computer.
+pub fn release_at(value: &Resource) -> Option<i64> {
+    let attributes = value.attributes.as_ref()?;
+    if attributes.is_prerelease.as_bool() != Some(true) {
+        return None;
+    }
+    calendar::upcoming_midnight(attributes.release_date.as_str()?)
+}
+
+/// The artist's latest release while it is still a pre-release, for the artist page to count
+/// down to.
+fn upcoming(value: &Resource) -> Option<UpcomingRelease> {
+    Some(UpcomingRelease {
+        release_at: release_at(value)?,
+        album: album(value)?,
+    })
+}
 pub fn library_album(value: &Resource) -> Option<Album> {
     let emptied = value
         .attributes
@@ -1095,6 +1139,7 @@ pub fn artist(value: &Resource, root: &str) -> Option<Artist> {
     Some(Artist {
         name: text(&attributes.name)?,
         cover_large: artwork(attributes, HERO),
+        upcoming_release: view(value, "latest-release").first().and_then(upcoming),
         banner: banner(attributes),
         biography: text(&notes.text)
             .or_else(|| text(&notes.standard))
@@ -1144,6 +1189,7 @@ pub fn library_artist_page(value: &Resource, root: &str) -> Option<Artist> {
     Some(Artist {
         name: text(&attributes.name)?,
         cover_large,
+        upcoming_release: None,
         banner: banner(attributes),
         biography: None,
         monthly_listeners: None,
@@ -1303,23 +1349,21 @@ fn song_as(value: &Resource, id: String, root: &str) -> Option<Track> {
         subtitle_len: 0,
         // Without play parameters a song is listed but not streamable here.
         playable: attributes.play_params.is_some(),
-        artists: text(&attributes.artist_name).unwrap_or_default(),
-        artist_refs: artist_refs(value, attributes),
-        album: text(&attributes.album_name).unwrap_or_default(),
+        artists: text(&attributes.artist_name).unwrap_or_default().into(),
+        artist_refs: artist_refs(value, attributes).into(),
+        album: text(&attributes.album_name).unwrap_or_default().into(),
         // Apple lists a song's own artist only
-        album_artist: String::new(),
+        album_artist: Default::default(),
         album_id: value
             .relationships
             .albums
             .rows()
             .first()
             .and_then(|album| album.id.as_str())
-            .map(str::to_owned),
-        cover: artwork(attributes, ART),
+            .map(Into::into),
+        cover: artwork(attributes, ART).map(Into::into),
         duration: Duration::from_millis(attributes.duration_in_millis.as_u64().unwrap_or(0)),
         added_at: moment(attributes.date_added.as_str()),
-        added_by: None,
-        playcount: None,
         popularity: 0,
         explicit: attributes.content_rating.as_str() == Some("explicit"),
         track_number: number(&attributes.track_number),
@@ -1331,9 +1375,7 @@ fn song_as(value: &Resource, id: String, root: &str) -> Option<Track> {
             .filter(|genre| *genre != root)
             .map(str::to_owned)
             .collect(),
-        languages: Vec::new(),
-        credits: Vec::new(),
-        format: None,
+        meta: TrackMetaModel::default(),
     })
 }
 

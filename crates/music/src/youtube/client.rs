@@ -8,11 +8,12 @@ use tokio::task::JoinSet;
 use ytmusic::YtMusic;
 
 use crate::cover::{self, CoverLimits};
+use crate::features::{CollectionRadio, PlaylistCovers, PlaylistVisibility, Radio, SkipSegments};
 use crate::youtube::{genres, radio, subscriptions, wire};
 use crate::{
     Album, AlbumCatalogue, AlbumDetail, Artist, ArtistCatalogue, ArtistProfile, Feed, Genre,
     GenreDetail, HomeFeed, MediaKind, MusicApi, Playlist, PlaylistDetail, RadioSeed, SUGGESTIONS,
-    SavedArtist, Track, UserProfile, escape,
+    SavedArtist, SkipSegment, SponsorBlock, Track, UserProfile, escape,
 };
 
 const PORTRAIT_LIMIT: usize = 24;
@@ -29,6 +30,7 @@ const EPISODES: &str = "SE";
 pub struct YouTubeClient {
     api: Arc<YtMusic>,
     account: String,
+    sponsorblock: SponsorBlock,
 }
 
 impl YouTubeClient {
@@ -36,6 +38,7 @@ impl YouTubeClient {
         Self {
             api,
             account: String::new(),
+            sponsorblock: SponsorBlock::default(),
         }
     }
 
@@ -237,11 +240,8 @@ impl MusicApi for YouTubeClient {
         let mut track = wire::track(source, 0);
         track.cover = details
             .get("thumbnail")
-            .map(|thumbnail| {
-                let thumbs = collect_thumbnails(thumbnail);
-                wire::cover(&thumbs)
-            })
-            .unwrap_or_default();
+            .and_then(|thumbnail| wire::cover(&collect_thumbnails(thumbnail)))
+            .map(Into::into);
         Ok(track)
     }
 
@@ -283,20 +283,6 @@ impl MusicApi for YouTubeClient {
 
     async fn add_playlist_to_library(&self, playlist_id: &str) -> Result<()> {
         self.api.rate_playlist(playlist_id, true).await
-    }
-
-    async fn set_playlist_public(&self, playlist_id: &str, public: bool) -> Result<()> {
-        self.api.set_playlist_privacy(playlist_id, public).await
-    }
-
-    async fn set_playlist_cover(&self, playlist_id: &str, image: Option<&[u8]>) -> Result<()> {
-        match image {
-            Some(image) => {
-                let jpeg = cover::square_jpeg(image, COVER_LIMITS)?;
-                self.api.set_playlist_thumbnail(playlist_id, jpeg).await
-            }
-            None => self.api.remove_playlist_thumbnail(playlist_id).await,
-        }
     }
 
     async fn add_track_to_playlist(&self, playlist_id: &str, track_id: &str) -> Result<()> {
@@ -428,32 +414,6 @@ impl MusicApi for YouTubeClient {
         Ok(crate::distinct_covers(&tracks, wanted))
     }
 
-    async fn track_radio(
-        &self,
-        track_id: &str,
-        from: Option<&str>,
-    ) -> Result<(Vec<Track>, Option<String>)> {
-        radio::station(&self.api, track_id, from).await
-    }
-
-    async fn collection_radio(
-        &self,
-        seed: RadioSeed,
-        id: &str,
-        from: Option<&str>,
-    ) -> Result<(Vec<Track>, Option<String>)> {
-        let playlist = match seed {
-            RadioSeed::Playlist => format!("RDAMPL{}", id.strip_prefix("VL").unwrap_or(id)),
-            RadioSeed::Album => {
-                let album = self.api.album(id).await?.album;
-                let playlist = album.playlist_id.context("album has no playlist")?;
-                format!("RDAMPL{playlist}")
-            }
-            RadioSeed::Artist => radio::artist_seed(&self.api, id).await?,
-        };
-        radio::collection(&self.api, &playlist, from).await
-    }
-
     async fn search(&self, query: &str) -> Result<Vec<Track>> {
         Ok(self
             .api
@@ -513,6 +473,78 @@ impl MusicApi for YouTubeClient {
     /// The first cover on the category's own page, since the category buttons carry only a colour.
     async fn genre_cover(&self, genre_id: &str) -> Result<Option<String>> {
         Ok(genres::genre(&self.api, genre_id).await?.cover())
+    }
+}
+
+#[async_trait]
+impl Radio for YouTubeClient {
+    async fn track_radio(
+        &self,
+        track_id: &str,
+        from: Option<&str>,
+    ) -> Result<(Vec<Track>, Option<String>)> {
+        radio::station(&self.api, track_id, from).await
+    }
+}
+
+#[async_trait]
+impl CollectionRadio for YouTubeClient {
+    fn seeds(&self) -> &'static [RadioSeed] {
+        super::RADIO_SEEDS
+    }
+
+    async fn collection_radio(
+        &self,
+        seed: RadioSeed,
+        id: &str,
+        from: Option<&str>,
+    ) -> Result<(Vec<Track>, Option<String>)> {
+        let playlist = match seed {
+            RadioSeed::Playlist => format!("RDAMPL{}", id.strip_prefix("VL").unwrap_or(id)),
+            RadioSeed::Album => {
+                let album = self.api.album(id).await?.album;
+                let playlist = album.playlist_id.context("album has no playlist")?;
+                format!("RDAMPL{playlist}")
+            }
+            RadioSeed::Artist => radio::artist_seed(&self.api, id).await?,
+        };
+        radio::collection(&self.api, &playlist, from).await
+    }
+}
+
+#[async_trait]
+impl PlaylistCovers for YouTubeClient {
+    async fn edit_playlist_appearance(
+        &self,
+        playlist_id: &str,
+        name: Option<&str>,
+        image: Option<&[u8]>,
+    ) -> Result<Option<String>> {
+        match image {
+            Some(image) => {
+                let jpeg = cover::square_jpeg(image, COVER_LIMITS)?;
+                self.api.set_playlist_thumbnail(playlist_id, jpeg).await?;
+            }
+            None => self.api.remove_playlist_thumbnail(playlist_id).await?,
+        }
+        if let Some(name) = name {
+            self.rename_playlist(playlist_id, name).await?;
+        }
+        Ok(crate::features::current_cover(self, playlist_id).await)
+    }
+}
+
+#[async_trait]
+impl SkipSegments for YouTubeClient {
+    async fn skip_segments(&self, track_id: &str) -> Result<Vec<SkipSegment>> {
+        self.sponsorblock.segments(track_id).await
+    }
+}
+
+#[async_trait]
+impl PlaylistVisibility for YouTubeClient {
+    async fn set_playlist_public(&self, playlist_id: &str, public: bool) -> Result<()> {
+        self.api.set_playlist_privacy(playlist_id, public).await
     }
 }
 

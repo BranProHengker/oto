@@ -14,6 +14,17 @@ pub fn full_day(value: &str) -> Option<jiff::civil::Date> {
     jiff::civil::Date::new(year, month, day).ok()
 }
 
+/// Midnight of a full release day in this computer's time zone, in Unix seconds, while it
+/// is still ahead. A provider that gives only the day unlocks a release about then.
+pub fn upcoming_midnight(value: &str) -> Option<i64> {
+    let target = full_day(value)?
+        .to_datetime(jiff::civil::Time::midnight())
+        .to_zoned(jiff::tz::TimeZone::system())
+        .ok()?
+        .timestamp();
+    (target > jiff::Timestamp::now()).then_some(target.as_second())
+}
+
 /// An ISO-8601 stamp as seconds since the epoch. It takes a bare date (`2026-09-15`), a date and
 /// time joined by `T` or a space, fractional seconds, and a `Z`, `+02:00` or `+0000` offset,
 /// which covers what Apple Music, Deezer and Tidal write. A missing month or day reads as the

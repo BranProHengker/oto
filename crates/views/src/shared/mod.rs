@@ -7,6 +7,7 @@ pub(crate) mod blend;
 pub(crate) mod cards;
 pub(crate) mod cells;
 pub(crate) mod confirm;
+pub(crate) mod countdown;
 pub(crate) mod cover_viewer;
 pub(crate) mod device_code;
 pub(crate) mod device_menu;
@@ -73,6 +74,15 @@ pub(crate) fn provider_logo(slug: &str) -> &'static str {
         "tidal" => "icons/tidal.svg",
         "jellyfin" => "icons/jellyfin.svg",
         _ => "icons/music.svg",
+    }
+}
+
+/// What a hint beside a provider's name explains, for a provider whose own name says little to
+/// someone who knows only the server they run.
+pub(crate) fn provider_hint(slug: &str) -> Option<gpui::SharedString> {
+    match slug {
+        "subsonic" => Some(i18n::t!("login-subsonic-hint")),
+        _ => None,
     }
 }
 

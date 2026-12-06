@@ -18,6 +18,7 @@ use gpui::{
     ScrollHandle, SharedString, WeakEntity, Window, div, point, px, relative,
 };
 use i18n::t;
+use music::features::SongArrival;
 use music::{Arrival, Shape, Track};
 use router::{Destination, LibraryTab, navigate};
 use state::{
@@ -37,7 +38,7 @@ use crate::shared::pins::Pinned as _;
 use crate::shared::tracks::{
     self, PlaybackStatus, SONGS_COLUMNS, TrackField, TrackSource, Tracks, playback_status,
 };
-use crate::shared::{cards, cells, local, page, trouble};
+use crate::shared::{cards, cells, local, page, text, trouble};
 use albums::{AlbumField, AlbumSource};
 use artists::{ArtistField, ArtistSource};
 use playlists::{PlaylistField, PlaylistSource};
@@ -189,8 +190,9 @@ impl Tracks for ShelfTracks {
         Sonora::global(cx)
             .session
             .read(cx)
-            .capabilities_of(Shelf::Streaming)
-            .song_arrival
+            .features_of(Shelf::Streaming)
+            .get::<SongArrival>()
+            .map(|arrival| arrival.0)
     }
 
     /// A streaming song shows no date when its provider dates none of its songs, even once a
@@ -204,9 +206,8 @@ impl Tracks for ShelfTracks {
             && Sonora::global(cx)
                 .session
                 .read(cx)
-                .capabilities_of(Shelf::Streaming)
-                .song_arrival
-                .is_some();
+                .features_of(Shelf::Streaming)
+                .has::<SongArrival>();
         match undated {
             true => None,
             false => track.added_at,
@@ -241,6 +242,11 @@ pub struct LibraryView {
     /// The tables, by section slot, whose rows changed since they were last read. Only the
     /// shown section reads its rows again, and the others wait until they are shown.
     stale: [bool; 4],
+    /// What the filter field holds, and the tables, by section slot, that have not been
+    /// filtered by it yet. Only the shown section filters as the listener types, and the others
+    /// catch up when they are shown.
+    query: String,
+    unqueried: [bool; 4],
     /// The album cards drawn as views of their own, shared with the deck that draws them.
     album_tiles: Rc<RefCell<AlbumTiles>>,
     card_scrollbar: Entity<Scrollbar>,
@@ -465,6 +471,8 @@ impl LibraryView {
             card_rows: Rc::from([]),
             cards_dirty: true,
             stale: [false; 4],
+            query: String::new(),
+            unqueried: [false; 4],
             album_tiles: Rc::new(RefCell::new(AlbumTiles::new("library-album"))),
             card_scrollbar,
             scrollbar,
@@ -891,11 +899,7 @@ impl LibraryView {
             let source = state.delegate().source();
             rows.iter()
                 .filter_map(|&row| source.at(row, cx))
-                .filter(|artist| {
-                    session
-                        .capabilities_of(Shelf::of(&artist.id))
-                        .follow_artists
-                })
+                .filter(|artist| session.client_of(Shelf::of(&artist.id)).is_some())
                 .collect()
         };
         if artists.is_empty() {
@@ -972,6 +976,10 @@ impl LibraryView {
     /// filters its storage names, whose bounds may only now be known.
     fn freshen(&mut self, cx: &mut Context<Self>) {
         let section = self.section;
+        if std::mem::take(&mut self.unqueried[section.slot()]) {
+            self.cards_dirty = true;
+            self.table(section).set_query(&self.query, cx);
+        }
         if !std::mem::take(&mut self.stale[section.slot()]) {
             return;
         }
@@ -1182,7 +1190,7 @@ impl LibraryView {
         let playing = current == Some(true);
         let artists = cells::artist_links(
             SharedString::from(format!("library-track-artist-{display}")),
-            track.artist_refs.clone(),
+            &track.artist_refs,
             track.artists.clone(),
             theme.muted_foreground,
         )
@@ -1205,7 +1213,7 @@ impl LibraryView {
                 .aria_position_in_set(display + 1)
                 .aria_size_of_set(total)
                 .tile(card)
-                .cover(track.cover)
+                .cover(track.cover.as_deref().map(str::to_owned))
                 .when_some(pin, Pinnable::pin)
                 .weight(FontWeight::SEMIBOLD)
                 .flat()
@@ -1439,11 +1447,16 @@ impl Render for LibraryView {
 }
 
 impl Searchable for LibraryView {
+    /// Filters the shown section at once and leaves the others to `freshen`, so a keystroke
+    /// filters and sorts one list rather than all four.
     fn search(&mut self, query: &str, cx: &mut Context<Self>) {
         self.cards_dirty = true;
-        for table in self.tables() {
-            table.set_query(query, cx);
+        query.clone_into(&mut self.query);
+        let shown = self.section;
+        for section in Section::ALL {
+            self.unqueried[section.slot()] = section != shown;
         }
+        self.table(shown).set_query(query, cx);
         cx.notify();
     }
 
@@ -1655,6 +1668,17 @@ fn deck_lead(rows: &[DeckRow], inset: Pixels, window: &Window) -> Pixels {
 
 fn deck_gap(window: &Window) -> Pixels {
     snapped(window.rem_size() * 1.5, window)
+}
+
+/// Sorts `rows` by the text `pick` reads off each item, without case, in `direction`. Each text
+/// is folded once rather than in every comparison, and rows of equal text keep their order, as
+/// a comparison sort by `folded` does.
+fn sort_folded<T>(rows: &mut [usize], direction: Sort, items: Joined<'_, T>, pick: fn(&T) -> &str) {
+    let key = |row: &usize| text::fold(items.get(*row).map(pick).unwrap_or_default());
+    match direction {
+        Sort::Ascending => rows.sort_by_cached_key(key),
+        Sort::Descending => rows.sort_by_cached_key(|row| std::cmp::Reverse(key(row))),
+    }
 }
 
 fn deck_heights(rows: &[DeckRow], tile: Pixels, heading: Pixels) -> Vec<Pixels> {

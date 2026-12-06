@@ -8,7 +8,6 @@ use gpui::{
     rems, svg,
 };
 
-use crate::Badge;
 use crate::artwork::cover_palette;
 use crate::artwork::{Artwork, Avatar};
 use crate::button::Button;
@@ -19,7 +18,8 @@ use crate::motion::{PRESS_SCALE, PRESS_SCALE_CARD, glow_fill, glowing, pressing,
 use crate::skeleton::Skeleton;
 use crate::table::STACKED_LEADING;
 use crate::theme::ActiveTheme as _;
-use crate::tooltip::{Perch, Tipped as _};
+use crate::tooltip::{ClippedText, Perch, Tipped as _};
+use crate::{Badge, Sparkle};
 
 const BAR_TITLE: (Pixels, Pixels) = (px(140.), px(11.));
 const BAR_META: (Pixels, Pixels) = (px(90.), px(9.));
@@ -62,6 +62,7 @@ pub struct Card {
     circle: bool,
     tint: Option<Hsla>,
     explicit: bool,
+    recommended: bool,
     /// A badge after the title and the words it is read as, as `(icon, label)`.
     mark: Option<(SharedString, SharedString)>,
     fill: bool,
@@ -111,6 +112,7 @@ impl Card {
             circle: false,
             tint: None,
             explicit: false,
+            recommended: false,
             mark: None,
             fill: true,
             hovered: None,
@@ -157,7 +159,8 @@ impl Card {
         let line = |step: Text| px((theme.text(step) / px(1.) * STACKED_LEADING).round());
 
         // The cover is added unsnapped, so a cover that grows smoothly grows the tile with it
-        // instead of in whole steps that move every row under it.
+        // instead of in whole steps that move every row under it. The tails of the last line
+        // hang below its tight line box, so the tile keeps room for them.
         art + snapped(
             rem * (0.5 + TEXT_GAP + TAILS.0) + line(Text::Body) + line(Text::Small),
             window,
@@ -292,6 +295,12 @@ impl Card {
         self
     }
 
+    /// Puts a sparkle ahead of the title, for a song the provider mixed in as a recommendation.
+    pub fn recommended(mut self) -> Self {
+        self.recommended = true;
+        self
+    }
+
     /// Sets a badge showing `icon` after the title, after the explicit one, which screen readers
     /// hear as `label`.
     pub fn mark(mut self, icon: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
@@ -395,6 +404,7 @@ impl RenderOnce for Card {
             circle,
             tint,
             explicit,
+            recommended,
             mark,
             fill,
             hovered,
@@ -460,7 +470,10 @@ impl RenderOnce for Card {
                 .size(art)
                 .when(circle, Skeleton::circle)
                 .into_any_element(),
-            false if circle => Avatar::new(cover).size(art).into_any_element(),
+            false if circle => Avatar::new(cover)
+                .size(art)
+                .when_some(fallback, Avatar::fallback)
+                .into_any_element(),
             false => Artwork::new(cover)
                 .size(art)
                 .when_some(art_radius, Artwork::corner_radius)
@@ -624,14 +637,18 @@ impl RenderOnce for Card {
             })
             .text_color(tint.unwrap_or(theme.foreground))
             .when_some(size, |this, size| this.text_size(theme.text(size)))
-            .child(title);
-        let heading = match explicit || mark.is_some() {
+            .map(|this| match hint {
+                true => this.child(title),
+                false => this.child(ClippedText::new("text", title)),
+            });
+        let heading = match explicit || recommended || mark.is_some() {
             false => title.into_any_element(),
             true => div()
                 .flex()
                 .items_center()
                 .gap(px(3.))
                 .min_w_0()
+                .when(recommended, |this| this.child(Sparkle::new()))
                 .child(title)
                 .when(explicit, |this| {
                     this.child(div().flex_none().child(Badge::explicit()))
@@ -805,6 +822,9 @@ impl RenderOnce for Card {
             return card;
         };
         let rest = solid_fill(&overrides);
+        // A card with a fill of its own tints it under the pointer rather than trading it for
+        // the translucent hover colour.
+        let fill = rest.map_or(fill, |rest| rest.blend(fill));
         let lit = lit.is_some_and(|(lit, _)| lit);
         let (card, level) = glowing(card, &id, lit, 1., window, cx);
         match glow_fill(rest, fill, level) {

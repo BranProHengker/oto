@@ -1,7 +1,7 @@
 use gpui::prelude::*;
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, App, Div, ElementId, Pixels, ScrollHandle,
-    ScrollWheelEvent, SharedString, StyleRefinement, Window, div, point, px, relative, svg,
+    Animation, AnimationExt as _, AnyElement, App, Div, ElementId, Pixels, ScrollEvent,
+    ScrollHandle, SharedString, StyleRefinement, Window, div, point, px, relative, svg,
 };
 
 use std::time::Duration;
@@ -107,11 +107,9 @@ impl RenderOnce for Rail {
         glide.sync(&scroll);
 
         // Before the rail is first laid out its width is unknown, so neither arrow is wanted
-        // yet and the next frame asks again.
+        // yet. Its layout asks for one more frame once it has a width, which a rail in a column
+        // that is collapsed or hidden never gets, so there it asks for no frames at all.
         let measured = scroll.bounds().size.width > Pixels::ZERO;
-        if !measured {
-            window.request_animation_frame();
-        }
         let hidden = -scroll.offset().x;
         let wanted = [
             measured && hidden > EDGE,
@@ -137,7 +135,7 @@ impl RenderOnce for Rail {
             .track_scroll(&scroll)
             // A touchpad already moves smoothly. A wheel jumps a whole step, which the glide
             // eases out.
-            .on_scroll_wheel(move |event: &ScrollWheelEvent, window, cx| {
+            .on_scroll(move |event: &ScrollEvent, window, cx| {
                 crate::hold_swipe(event, &wheeled, cx);
                 match event.delta.precise() {
                     true => gliding.jump(&wheeled, wheeled.offset()),
@@ -170,7 +168,20 @@ impl RenderOnce for Rail {
                 }
             });
 
-        div().relative().child(row).children(arrows)
+        div()
+            .relative()
+            .when(!measured, |this| {
+                this.on_children_prepainted(|children, window, _| {
+                    if children
+                        .first()
+                        .is_some_and(|row| row.size.width > Pixels::ZERO)
+                    {
+                        window.request_animation_frame();
+                    }
+                })
+            })
+            .child(row)
+            .children(arrows)
     }
 }
 

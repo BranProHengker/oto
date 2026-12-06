@@ -462,6 +462,7 @@ login-usage-consent = Help us estimate how many people use Sonora.
 login-device-code = Enter this code at { $url }
 login-server-title = Connect to your Subsonic server
 login-server-detail = Navidrome, Gonic or any OpenSubsonic server.
+login-subsonic-hint = For Navidrome, Gonic and any other OpenSubsonic server.
 login-server-label = Server address
 login-server-hint = https://music.example.com
 login-jellyfin-title = Connect to Jellyfin
@@ -513,6 +514,37 @@ artist-favorite-songs-count = { $count ->
    *[other] { $count } songs in your Favorites
 }
 artist-releases = Releases
+release-countdown-heading = Release countdown
+release-countdown-left =
+    Out in { $days ->
+        [one] { $days } day
+       *[other] { $days } days
+    }, { $hours ->
+        [one] { $hours } hour
+       *[other] { $hours } hours
+    }, { $minutes ->
+        [one] { $minutes } minute
+       *[other] { $minutes } minutes
+    } and { $seconds ->
+        [one] { $seconds } second
+       *[other] { $seconds } seconds
+    }
+release-countdown-days = { $count ->
+        [one] Day
+       *[other] Days
+    }
+release-countdown-hours = { $count ->
+        [one] Hour
+       *[other] Hours
+    }
+release-countdown-minutes = { $count ->
+        [one] Minute
+       *[other] Minutes
+    }
+release-countdown-seconds = { $count ->
+        [one] Second
+       *[other] Seconds
+    }
 artist-releases-more = Show all
 artist-releases-less = Show less
 artist-filter-all = All
@@ -524,6 +556,8 @@ album-also-like = You might also like
 album-more-by = More by { $artist }
 album-similar-artists = Similar artists
 album-disc = Disc { $number }
+album-disc-work = Disc { $number } · { $work }
+album-other-tracks = Other tracks
 album-tab-albums = Albums
 album-label = ℗ { $label }
 
@@ -838,6 +872,8 @@ settings-font-detail = Base text size, everything else scales with it
 settings-font-value = { $size } px
 settings-startup = Start on
 settings-startup-detail = The screen Sonora opens on launch
+settings-launch-at-login = Open at login
+settings-launch-at-login-detail = Start Oto when you log in to your computer
 settings-startup-no-guest = Unavailable in Guest mode
 settings-provider = Provider
 settings-provider-detail = The provider Oto opens on launch
@@ -901,10 +937,15 @@ settings-discord-name-album-artist = Album artist
 settings-discord-name-artist-title = Artist - Title
 settings-discord-show-paused = Show when paused
 settings-discord-show-paused-detail = Keep the status on your Discord profile while the track is paused
-settings-discord-badge = Show the provider badge
-settings-discord-badge-detail = Mark the status with a small icon of the service the track came from
+settings-discord-badge = Badge
+settings-discord-badge-detail = The small picture on the cover: the service the track came from, the artist or Oto
+settings-discord-badge-provider = Provider
+settings-discord-badge-artist = Artist picture
+settings-discord-badge-off = None
 settings-discord-anonymous = Hide details
 settings-discord-anonymous-detail = Say only that music is playing, without the title, artist or artwork
+settings-discord-show-album = Show album
+settings-discord-show-album-detail = Name the album on the line under the artist
 settings-discord-hide-on-connect = Hide during Spotify Connect
 settings-discord-hide-on-connect-detail = Leave the status to Spotify's own while Sonora plays as a Spotify device or another device plays
 settings-discord-buttons = Buttons
@@ -1057,6 +1098,8 @@ soloist-key-step-paste = Paste the key below
 soloist-key-open = Open the dashboard
 soloist-key-hint = API key
 soloist-continue = Continue
+soloist-signing-in = Signing Soloist in to your Spotify account…
+soloist-pair-manual = Soloist could not sign in by itself. Pick it from a Spotify app instead.
 soloist-pair-step-open = Open Spotify on a phone or computer on this network
 soloist-pair-step-play = Start any song there
 soloist-pair-step-pick = Open the device list and pick { $device }
@@ -1472,6 +1515,8 @@ toast-soloist-refused = Soloist can no longer sign in
 toast-soloist-ready = Spotify now plays through Soloist
 toast-soloist-remove-failed = Soloist could not be removed
 toast-sign-in-to-play = { $name } only streams to a signed-in listener
+toast-plan-refused = { $name } only plays music on a paid plan
+toast-plan-upgrade = See plans
 toast-restore-failed = { $name } could not sign back in, so Sonora carried on without it
 toast-session-invalidated = Your { $name } session was invalidated
 toast-sign-in = Sign in
@@ -1673,6 +1718,7 @@ toast-downloads-cancelled = { $count ->
 }
 toast-settings-broken = Fix line { $name } of settings.json to save changes
 toast-tray-unavailable = There is no system tray to put the icon in
+toast-autostart-failed = Could not change whether Oto opens at login
 toast-undo = Undo
 toast-link-copied = Link copied
 toast-share-failed = The server could not make a share link
@@ -1704,6 +1750,7 @@ toast-history-clear-failed = History could not be cleared
 
 # power
 wake-reason = Music is playing
+autostart-reason = Open Oto when you log in
 
 toast-sample-plain = Event has been created
 toast-sample-done = Saved to your library
@@ -1965,6 +2012,7 @@ settings-lyrics-word-synced-first-detail = Show lyrics timed word by word first,
 settings-music-folders = Music folders
 settings-player-bar-island = Island
 settings-provider-signed-in = Signed in
+settings-provider-plan-refused = In use · Needs a paid plan
 settings-sample-rate-higher = Higher sample rate
 settings-sample-rate-lower = Lower sample rate
 settings-saver-higher = Raise the frame cap

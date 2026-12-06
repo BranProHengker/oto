@@ -1,13 +1,12 @@
 //! Running the Soloist program: starting it, reading what it prints and stopping it.
 
 use std::ffi::OsStr;
-use std::io::Write as _;
 use std::path::Path;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, ensure};
-use tokio::io::{AsyncBufReadExt as _, AsyncRead, BufReader};
+use tokio::io::{AsyncBufReadExt as _, AsyncRead, AsyncWriteExt as _, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -34,16 +33,27 @@ const RELEASE_POLL: Duration = Duration::from_millis(100);
 /// its successor asks.
 pub(super) static RUNNING: Mutex<()> = Mutex::const_new(());
 
+/// Serializes reaping even if the launch that started it is cancelled.
+static REAPING: Mutex<()> = Mutex::const_new(());
+
 /// Starts the program on the data folder `data` with `flags` after the ones every run takes. The
 /// key is stored in the folder first, which keeps it off the command line, where every process
 /// on the computer could read it. A build before 1.4.0 cannot store one and takes it no other
 /// way. The output is piped for `follow`.
-pub(super) fn launch(key: &str, data: &Path, flags: &[&OsStr]) -> Result<Child> {
+pub(super) async fn launch(key: &str, data: &Path, flags: &[&OsStr]) -> Result<Child> {
     let path = binary::path();
-    reap(data, &path);
+    let reaping = REAPING.lock().await;
+    let (stale, program) = (data.to_owned(), path.clone());
+    let reaped = tokio::task::spawn_blocking(move || {
+        reap(&stale, &program);
+        drop(reaping);
+    });
+    if let Err(error) = reaped.await {
+        log::warn!("soloist: cannot look for a program an earlier run left behind: {error}");
+    }
     let mut command = Command::from(binary::command(&path));
     command.arg("--device-name").arg(DEVICE);
-    if let Err(error) = entrust(&path, key, data) {
+    if let Err(error) = entrust(&path, key, data).await {
         log::warn!("soloist: {error:#}, so the key goes on the command line");
         command.arg("--api-key").arg(key);
     }
@@ -70,23 +80,24 @@ pub(super) fn launch(key: &str, data: &Path, flags: &[&OsStr]) -> Result<Child> 
 }
 
 /// Has the program store `key` in the data folder `data`, where its runs on that folder read it.
-/// The key goes over its standard input, which no other process sees. This blocks for the few
-/// milliseconds the program takes.
-fn entrust(program: &Path, key: &str, data: &Path) -> Result<()> {
-    let mut child = binary::command(program)
+/// The key goes over its standard input, which no other process sees. Cancelling launch kills the
+/// key setup process.
+async fn entrust(program: &Path, key: &str, data: &Path) -> Result<()> {
+    let mut child = Command::from(binary::command(program))
         .arg("setup-api-key")
         .arg("--data-dir")
         .arg(data)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
+        .kill_on_drop(true)
         .spawn()
         .with_context(|| format!("cannot start {}", program.display()))?;
     if let Some(mut stdin) = child.stdin.take() {
         // a program that left early says why below
-        writeln!(stdin, "{key}").ok();
+        stdin.write_all(format!("{key}\n").as_bytes()).await.ok();
     }
-    let output = child.wait_with_output()?;
+    let output = child.wait_with_output().await?;
     ensure!(
         output.status.success(),
         "soloist did not store the api key: {}",
@@ -265,6 +276,7 @@ fn tie(_command: &mut Command) {}
 /// has to know its program is gone, as at quit.
 pub async fn stopped() {
     drop(RUNNING.lock().await);
+    drop(REAPING.lock().await);
 }
 
 /// Everything the program prints from here on, a line at a time, with the key cut out. Each

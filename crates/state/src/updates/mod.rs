@@ -31,6 +31,8 @@ const NIGHTLY_TITLE: &str = "Nightly ";
 const SHORT_COMMIT: usize = 7;
 /// The steps a download counts its progress in, so it fits an atomic integer.
 const PROGRESS_STEPS: f32 = 10_000.;
+/// How many downloaded chunks may wait for the disk before the download waits too.
+const KEPT_CHUNKS: usize = 16;
 /// How often a running Sonora asks GitHub again, so a copy left open in the tray for days still
 /// hears about a release.
 const POLL: Duration = Duration::from_secs(6 * 60 * 60);
@@ -726,34 +728,55 @@ async fn download(
         .error_for_status()
         .context("the update is missing")?;
 
-    let folder = staged::folder().unwrap_or_else(std::env::temp_dir);
-    std::fs::create_dir_all(&folder).context("cannot make the update folder")?;
-    let path = folder.join(format!("oto-{version}-{}", package.name));
-    let mut file = std::fs::File::create(&path).context("cannot keep the update")?;
+    // The disk and the hash take each chunk on a blocking thread, so a slow disk never holds up
+    // an async worker. A few chunks queue between them while the network runs ahead.
+    let (chunks, queued) = tokio::sync::mpsc::channel(KEPT_CHUNKS);
+    let name = format!("oto-{version}-{}", package.name);
+    let keeper = tokio::task::spawn_blocking(move || keep(queued, &name));
     let total = response.content_length().filter(|total| *total > 0);
     let mut received = 0_u64;
-    let mut hasher = Sha256::new();
     while let Some(chunk) = response.chunk().await.context("cannot read the update")? {
-        hasher.update(&chunk);
-        file.write_all(&chunk).context("cannot keep the update")?;
         received += chunk.len() as u64;
+        // a keeper that stopped taking chunks failed, and says why below
+        if chunks.send(chunk).await.is_err() {
+            break;
+        }
         if let Some(total) = total {
             let done = (received as f32 / total as f32).min(1.);
             progress.store((done * PROGRESS_STEPS) as u32, Ordering::Relaxed);
         }
     }
-    drop(file);
-
-    let checksum: String = hasher
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
+    drop(chunks);
+    let (path, checksum) = keeper.await.context("the update keeper failed")??;
     if checksum != expected {
         std::fs::remove_file(&path).ok();
         anyhow::bail!("the update does not match its checksum");
     }
     Ok(path)
+}
+
+/// Writes every chunk `queued` brings into the update folder while hashing it, and gives the path
+/// and its SHA-256 once the download closes the queue. It blocks on the disk.
+fn keep(
+    mut queued: tokio::sync::mpsc::Receiver<impl AsRef<[u8]>>,
+    name: &str,
+) -> Result<(PathBuf, String)> {
+    let folder = staged::folder().unwrap_or_else(std::env::temp_dir);
+    std::fs::create_dir_all(&folder).context("cannot make the update folder")?;
+    let path = folder.join(name);
+    let mut file = std::fs::File::create(&path).context("cannot keep the update")?;
+    let mut hasher = Sha256::new();
+    while let Some(chunk) = queued.blocking_recv() {
+        hasher.update(chunk.as_ref());
+        file.write_all(chunk.as_ref())
+            .context("cannot keep the update")?;
+    }
+    let checksum = hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    Ok((path, checksum))
 }
 
 /// Whether `offered` on `channel` should replace the running build. Within the running build's

@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{App, Context, Entity};
@@ -92,16 +93,16 @@ pub struct Resume {
 pub struct Stub {
     pub(crate) id: String,
     pub(crate) name: String,
-    pub(crate) artists: String,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub(crate) credited: Vec<ArtistRef>,
-    pub(crate) album: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub(crate) album_artist: String,
+    pub(crate) artists: Arc<str>,
+    #[serde(skip_serializing_if = "<[ArtistRef]>::is_empty")]
+    pub(crate) credited: Arc<[ArtistRef]>,
+    pub(crate) album: Arc<str>,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    pub(crate) album_artist: Arc<str>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) album_id: Option<String>,
+    pub(crate) album_id: Option<Arc<str>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) cover: Option<String>,
+    pub(crate) cover: Option<Arc<str>>,
     pub(crate) seconds: f32,
     pub(crate) explicit: bool,
     /// Which of the resume's `origins` the track was queued from.
@@ -1020,7 +1021,7 @@ impl Queue {
         self.current().cloned()
     }
 
-    /// Makes `tracks` the queue, all of them queued from `origin`, and plays the one at `index`.
+    /// Plays the track at `index` and queues the collection from `origin`, leaving out preview slots.
     pub fn start(
         &mut self,
         tracks: Vec<Track>,
@@ -1028,6 +1029,15 @@ impl Queue {
         origin: Option<Origin>,
         cx: &mut Context<Self>,
     ) -> Option<Track> {
+        let included = |track: &Track| track.playable || track.id.is_some();
+        if !included(tracks.get(index)?) {
+            return None;
+        }
+        let index = tracks[..index]
+            .iter()
+            .filter(|track| included(track))
+            .count();
+        let tracks = tracks.into_iter().filter(included);
         self.fill(
             tagged(tracks, origin, QueueKind::Context).collect(),
             index,
@@ -1540,6 +1550,7 @@ fn connect_entry(entry: &Entry) -> Option<QueuedTrack> {
         suggested: entry.kind == QueueKind::Suggested,
         added_by: entry
             .track
+            .meta
             .added_by
             .as_ref()
             .map(|person| person.id.clone()),
@@ -1550,6 +1561,7 @@ fn connect_entry(entry: &Entry) -> Option<QueuedTrack> {
 mod tests {
     use std::collections::VecDeque;
     use std::rc::Rc;
+    use std::sync::Arc;
     use std::time::Duration;
 
     use music::{ArtistRef, Track};
@@ -1797,8 +1809,8 @@ mod tests {
     #[test]
     fn a_saved_track_keeps_what_the_player_bar_shows() {
         let mut source = track("abc");
-        source.artists = "One, Two".to_owned();
-        source.artist_refs = vec![
+        source.artists = "One, Two".into();
+        source.artist_refs = Arc::from([
             ArtistRef {
                 name: "One".to_owned(),
                 id: Some("a1".to_owned()),
@@ -1809,10 +1821,10 @@ mod tests {
                 id: None,
                 channel: false,
             },
-        ];
-        source.album = "Album".to_owned();
-        source.album_id = Some("al".to_owned());
-        source.cover = Some("https://cover".to_owned());
+        ]);
+        source.album = "Album".into();
+        source.album_id = Some("al".into());
+        source.cover = Some("https://cover".into());
         source.explicit = true;
 
         let saved = stub(&source).expect("a track with an id");

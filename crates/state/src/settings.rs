@@ -28,14 +28,15 @@ use gpui::{
 };
 use music::CodeDialect;
 use music::lyrics::LOCAL;
-use music::scrobble::Account;
+use music::scrobble;
 use music::{Codec, LyricsSaveFormat, Quality, Transcode, WritingSystem};
 use notify::{Config, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher as _};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use storage::Database;
 use ui::{
-    Layout, Look, Mode, Pace, Pin, Rounding, Saver, Sorting, Stillness, ThemeKind, ThemeOverrides,
+    Layout, Look, Mode, Pace, Pin, Rounding, RowSize, Saver, Sorting, Stillness, ThemeKind,
+    ThemeOverrides,
 };
 
 use self::equalizer::Profile;
@@ -76,6 +77,61 @@ impl ConnectName {
             Self::Computer => "settings-spotify-connect-name-computer",
             Self::Custom => "settings-spotify-connect-name-custom",
         }
+    }
+}
+
+/// The small picture on the Discord status's cover. `Provider` is the service the track came
+/// from, `Artist` the track's first artist's picture and `Sonora` the app's icon. Settings saved
+/// before the choice existed read `true` as `Provider` and `false` as `Off`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DiscordBadge {
+    #[default]
+    Off,
+    Provider,
+    Artist,
+    Sonora,
+}
+
+impl DiscordBadge {
+    pub const ALL: [Self; 4] = [Self::Provider, Self::Artist, Self::Sonora, Self::Off];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Provider => "provider",
+            Self::Artist => "artist",
+            Self::Sonora => "sonora",
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Off => "settings-discord-badge-off",
+            Self::Provider => "settings-discord-badge-provider",
+            Self::Artist => "settings-discord-badge-artist",
+            Self::Sonora => "common-sonora",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|badge| badge.id() == id)
+    }
+}
+
+impl<'de> Deserialize<'de> for DiscordBadge {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Saved {
+            Toggle(bool),
+            Choice(String),
+        }
+        Ok(match Saved::deserialize(deserializer)? {
+            Saved::Toggle(true) => Self::Provider,
+            Saved::Toggle(false) => Self::Off,
+            Saved::Choice(id) => Self::from_id(&id).unwrap_or_default(),
+        })
     }
 }
 
@@ -434,6 +490,10 @@ fn system_font() -> String {
 
 /// How long a save waits after the last change, so a slider drag lands as one write.
 const SAVE_DELAY: Duration = Duration::from_millis(300);
+/// The `app_state` row of the runtime state.
+const RUNTIME: &str = "runtime";
+/// The `app_state` row of the resumed track's position, newer than the runtime state's own.
+const RESUME_POSITION: &str = "resume_position";
 const SAVE_RETRY_DELAY: Duration = Duration::from_secs(1);
 const SAVE_RETRIES: usize = 3;
 /// How long the watcher waits for files to go quiet before reading them.
@@ -542,8 +602,10 @@ struct Values {
     discord_presence: bool,
     discord_name: DiscordName,
     discord_show_paused: bool,
-    discord_badge: bool,
+    discord_badge: DiscordBadge,
     discord_without_details: bool,
+    /// Whether the Discord status names the album on the line under the artist.
+    discord_show_album: bool,
     discord_hide_on_connect: bool,
     discord_sonora_button: bool,
     discord_provider_button: bool,
@@ -626,6 +688,9 @@ struct Values {
     update_channel: String,
     close_to_tray: bool,
     tray_icon: bool,
+    /// Whether Oto starts by itself when the user logs in. `Autostart` keeps the system's
+    /// entry in step with it.
+    launch_at_login: bool,
     stay_awake: bool,
     /// Whether a file handed in by the OS goes straight to the now playing view.
     now_playing_on_file_open: bool,
@@ -646,11 +711,6 @@ struct Values {
     /// Missing system requirements the user asked never to hear about again.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     silenced_requirements: Vec<String>,
-    /// Scrobbling accounts as Sonora kept them here before they moved into the accounts folder.
-    /// The first launch that finds one moves it out, and only one that cannot move stays.
-    // TODO(0.52.0): remove this field and the migration that reads it.
-    #[serde(rename = "scrobbling", skip_serializing_if = "BTreeMap::is_empty")]
-    legacy_scrobbling: BTreeMap<String, LegacyScrobbler>,
     /// Linked scrobbling services, by slug, that the user switched off. Their link stays.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     scrobbling_off: BTreeSet<String>,
@@ -658,6 +718,12 @@ struct Values {
     /// scrobble to Last.fm on their own, and with both on every listen is counted twice.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     unscrobbled: BTreeSet<String>,
+    /// The percent of a track that has to play before the play is scrobbled, from 50 to 100.
+    /// Settings shows no control for it, so it is edited by hand.
+    scrobble_percent: u8,
+    /// Whether four minutes of listening scrobble a play however long the track is. Edited by
+    /// hand like `scrobble_percent`.
+    scrobble_four_minutes: bool,
     /// The keys the user chose for shortcuts under Settings, Keybinds, by shortcut id. A shortcut
     /// missing here keeps its defaults, and an empty list leaves it without a key.
     #[serde(
@@ -666,16 +732,6 @@ struct Values {
     )]
     keybinds: BTreeMap<String, Vec<String>>,
     appearance: Appearance,
-}
-
-/// A scrobbling account as `settings.json` held it, with its on switch beside the secrets.
-// TODO(0.52.0): remove with `Values::legacy_scrobbling`.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(default)]
-pub(crate) struct LegacyScrobbler {
-    #[serde(flatten)]
-    pub account: Account,
-    pub enabled: bool,
 }
 
 /// The arrangement of the workspace's player bar, independent of its surface material.
@@ -779,6 +835,8 @@ struct Appearance {
     player_bar_time_left: bool,
     icons: String,
     rounding: String,
+    /// How tall table rows stand, by its id. See `RowSize`.
+    row_size: String,
     /// How wide pages stretch on a wide window, by its id. See `PageWidth`.
     page_width: String,
     /// Whether the app paints its frosted treatments. The key kept its old name, which stood
@@ -880,8 +938,9 @@ impl Default for Values {
             discord_presence: false,
             discord_name: DiscordName::Sonora,
             discord_show_paused: false,
-            discord_badge: false,
+            discord_badge: DiscordBadge::Off,
             discord_without_details: false,
+            discord_show_album: true,
             discord_hide_on_connect: false,
             discord_sonora_button: true,
             discord_provider_button: true,
@@ -927,6 +986,7 @@ impl Default for Values {
             update_channel: String::new(),
             close_to_tray: false,
             tray_icon: true,
+            launch_at_login: false,
             stay_awake: true,
             now_playing_on_file_open: true,
             taskbar_progress: true,
@@ -937,9 +997,10 @@ impl Default for Values {
             hidden_nav: Vec::new(),
             added_nav: Vec::new(),
             silenced_requirements: Vec::new(),
-            legacy_scrobbling: BTreeMap::new(),
             scrobbling_off: BTreeSet::new(),
             unscrobbled: BTreeSet::new(),
+            scrobble_percent: scrobble::Threshold::default().percent,
+            scrobble_four_minutes: scrobble::Threshold::default().full_play,
             keybinds: BTreeMap::new(),
             appearance: Appearance::default(),
         }
@@ -1032,17 +1093,40 @@ impl Default for StateValues {
     }
 }
 
-/// The `runtime` row of the `app_state` table: one JSON blob, replaced whole on every save.
-/// Every call goes through one kept connection, because playback saves every few seconds and
-/// opening the database again parses its whole schema each time. A save is staged on the UI
-/// thread and written by [`StateStore::write_staged`] from any thread, and only the newest staged
-/// value is ever written.
+/// Stages the runtime JSON and resume position for writes through a shared SQLite connection.
+/// Saving the whole runtime state clears the separate position saved before it.
 struct StateStore {
     database: Database,
     /// Held for the whole of a write, so two writers never interleave.
     connection: Mutex<Option<rusqlite::Connection>>,
-    /// The newest encoded state that no writer has taken yet.
-    staged: Mutex<Option<String>>,
+    /// What no writer has taken yet.
+    staged: Mutex<Staged>,
+}
+
+/// The state waiting to be written: the encoded runtime state, and the position the resumed
+/// track has moved to since it was encoded.
+#[derive(Default)]
+struct Staged {
+    runtime: Option<String>,
+    position: Option<f32>,
+}
+
+impl Staged {
+    fn is_empty(&self) -> bool {
+        self.runtime.is_none() && self.position.is_none()
+    }
+
+    /// Puts back what a failed write took, under anything newer staged meanwhile. A newer
+    /// runtime state carries a newer position too.
+    fn restore(&mut self, failed: Staged) {
+        if self.runtime.is_some() {
+            return;
+        }
+        self.runtime = failed.runtime;
+        if self.position.is_none() {
+            self.position = failed.position;
+        }
+    }
 }
 
 impl StateStore {
@@ -1050,7 +1134,7 @@ impl StateStore {
         Self {
             database,
             connection: Mutex::new(None),
-            staged: Mutex::new(None),
+            staged: Mutex::new(Staged::default()),
         }
     }
 
@@ -1069,48 +1153,65 @@ impl StateStore {
         done
     }
 
+    /// The runtime state, with the resumed track at the position saved after it. A database
+    /// from before the position had a row of its own has the position in the blob alone.
     fn load(&self) -> Result<Option<StateValues>> {
-        let encoded: Option<String> = self.with(|connection| {
-            connection
-                .query_row(
-                    "SELECT value FROM app_state WHERE key = 'runtime'",
-                    [],
-                    |row| row.get(0),
-                )
-                .optional()
-                .context("cannot read app state")
+        let (encoded, position): (Option<String>, Option<String>) = self.with(|connection| {
+            let value = |key: &str| {
+                connection
+                    .query_row(
+                        "SELECT value FROM app_state WHERE key = ?",
+                        params![key],
+                        |row| row.get(0),
+                    )
+                    .optional()
+                    .context("cannot read app state")
+            };
+            Ok((value(RUNTIME)?, value(RESUME_POSITION)?))
         })?;
-        encoded
-            .map(|encoded| serde_json::from_str(&encoded).context("cannot decode app state"))
-            .transpose()
+        let Some(encoded) = encoded else {
+            return Ok(None);
+        };
+        let mut state: StateValues =
+            serde_json::from_str(&encoded).context("cannot decode app state")?;
+        if let (Some(resume), Some(position)) = (
+            state.resume.as_mut(),
+            position.and_then(|position| position.parse().ok()),
+        ) {
+            resume.position = position;
+        }
+        Ok(Some(state))
     }
 
-    /// Encodes `state` as the next value to write, replacing one no writer has taken yet.
+    /// Encodes `state` as the next value to write, replacing one no writer has taken yet. It
+    /// carries the position, so a position staged before it is dropped.
     fn stage(&self, state: &StateValues) -> Result<()> {
         let encoded = serde_json::to_string(state).context("cannot encode app state")?;
-        *lock(&self.staged) = Some(encoded);
+        *lock(&self.staged) = Staged {
+            runtime: Some(encoded),
+            position: None,
+        };
         Ok(())
     }
 
-    /// Writes the staged value, if any is left. It blocks on disk, and on a write already under
-    /// way, so the UI thread calls it only on quit. The value is taken while the connection is
-    /// held, so an older value can never land after a newer one. A failed write keeps its value
-    /// staged unless a newer one arrived meanwhile.
+    /// Stages where the resumed track has moved to, without encoding the rest of the state.
+    fn stage_position(&self, position: f32) {
+        lock(&self.staged).position = Some(position);
+    }
+
+    /// Takes the latest staged values while holding the connection and writes them in order.
+    /// A failed write leaves values staged unless newer ones arrived, and the UI thread calls this only on quit.
     fn write_staged(&self) -> Result<()> {
         self.with(|connection| {
-            let Some(encoded) = lock(&self.staged).take() else {
+            let staged = std::mem::take(&mut *lock(&self.staged));
+            if staged.is_empty() {
                 return Ok(());
-            };
-            let written = connection.execute(
-                "INSERT INTO app_state (key, value) VALUES ('runtime', ?)
-                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                params![encoded],
-            );
-            if written.is_err() {
-                lock(&self.staged).get_or_insert(encoded);
             }
-            written.context("cannot save app state")?;
-            Ok(())
+            let written = write_state(connection, &staged);
+            if written.is_err() {
+                lock(&self.staged).restore(staged);
+            }
+            written.context("cannot save app state")
         })
     }
 
@@ -1137,6 +1238,7 @@ impl Default for Appearance {
             player_bar_time_left: false,
             icons: icons::BASE.to_owned(),
             rounding: Rounding::Rounded.id().to_owned(),
+            row_size: RowSize::default().id().to_owned(),
             page_width: PageWidth::default().id().to_owned(),
             blur: true,
             blur_window: true,
@@ -1178,6 +1280,8 @@ pub struct AppSettings {
     store: Arc<StateStore>,
     save: Option<Task<()>>,
     save_state: Option<Task<()>>,
+    /// The debounced write of the resumed track's position alone.
+    save_position: Option<Task<()>>,
     /// Set from a runtime state change until the debounce stages it for writing.
     state_changed: bool,
     watch: Option<Subscription>,
@@ -1261,6 +1365,7 @@ impl AppSettings {
             store: Arc::new(store),
             save: None,
             save_state: None,
+            save_position: None,
             state_changed: false,
             watch: None,
             writable,
@@ -1369,8 +1474,8 @@ impl AppSettings {
         self.values.discord_show_paused
     }
 
-    /// Whether the Discord status carries the badge of the provider the track came from.
-    pub fn discord_badge(&self) -> bool {
+    /// Which small picture the Discord status carries on its cover.
+    pub fn discord_badge(&self) -> DiscordBadge {
         self.values.discord_badge
     }
 
@@ -1383,6 +1488,11 @@ impl AppSettings {
     /// Whether the Discord status leaves the track out and only says that music is playing.
     pub fn discord_without_details(&self) -> bool {
         self.values.discord_without_details
+    }
+
+    /// Whether the Discord status names the album on the line under the artist.
+    pub fn discord_show_album(&self) -> bool {
+        self.values.discord_show_album
     }
 
     /// Whether the Discord status carries a button that opens the Sonora project page.
@@ -1570,6 +1680,16 @@ impl AppSettings {
         self.values.tray_icon
     }
 
+    pub fn launch_at_login(&self) -> bool {
+        self.values.launch_at_login
+    }
+
+    /// Whether the values come from a `settings.json` Oto can save to. It is false while the
+    /// file cannot be read or does not parse, when defaults stand in for what the user chose.
+    pub fn writable(&self) -> bool {
+        self.writable
+    }
+
     /// Whether music keeps the system awake and, in fullscreen, the display.
     pub fn stay_awake(&self) -> bool {
         self.values.stay_awake
@@ -1596,10 +1716,17 @@ impl AppSettings {
         !self.values.scrobbling_off.contains(service)
     }
 
-    /// The scrobbling accounts an older Sonora left in `settings.json`, keyed by service slug.
-    // TODO(0.52.0): remove with `Values::legacy_scrobbling`.
-    pub(crate) fn legacy_scrobbling(&self) -> &BTreeMap<String, LegacyScrobbler> {
-        &self.values.legacy_scrobbling
+    /// How much of a track has to play before it is scrobbled, with the percent held within
+    /// [`scrobble::PERCENT_RANGE`] whatever a hand-edited settings file says.
+    pub fn scrobble_threshold(&self) -> scrobble::Threshold {
+        let range = scrobble::PERCENT_RANGE;
+        scrobble::Threshold {
+            percent: self
+                .values
+                .scrobble_percent
+                .clamp(*range.start(), *range.end()),
+            full_play: self.values.scrobble_four_minutes,
+        }
     }
 
     pub fn sidebar_width(&self) -> f32 {
@@ -1846,6 +1973,7 @@ impl AppSettings {
         Look {
             kind: ThemeKind::from_id(self.theme()),
             rounding: Rounding::from_id(self.rounding()),
+            rows: self.row_size(),
             font: self.font_size(),
             transparent: self.transparent(),
             transparency: self.transparency(),
@@ -1854,6 +1982,11 @@ impl AppSettings {
             tint: None,
             tint_secondary: None,
         }
+    }
+
+    /// How tall table rows stand. An unknown saved id reads as standard.
+    pub fn row_size(&self) -> RowSize {
+        RowSize::from_id(&self.values.appearance.row_size)
     }
 
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
@@ -2094,8 +2227,8 @@ impl AppSettings {
         self.schedule_save(cx);
     }
 
-    pub fn set_discord_badge(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        self.values.discord_badge = enabled;
+    pub fn set_discord_badge(&mut self, badge: DiscordBadge, cx: &mut Context<Self>) {
+        self.values.discord_badge = badge;
         self.schedule_save(cx);
     }
 
@@ -2106,6 +2239,11 @@ impl AppSettings {
 
     pub fn set_discord_without_details(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.values.discord_without_details = enabled;
+        self.schedule_save(cx);
+    }
+
+    pub fn set_discord_show_album(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.values.discord_show_album = enabled;
         self.schedule_save(cx);
     }
 
@@ -2315,6 +2453,11 @@ impl AppSettings {
         self.schedule_save(cx);
     }
 
+    pub fn set_launch_at_login(&mut self, launch_at_login: bool, cx: &mut Context<Self>) {
+        self.values.launch_at_login = launch_at_login;
+        self.schedule_save(cx);
+    }
+
     pub fn set_stay_awake(&mut self, stay_awake: bool, cx: &mut Context<Self>) {
         self.values.stay_awake = stay_awake;
         self.schedule_save(cx);
@@ -2349,36 +2492,18 @@ impl AppSettings {
         }
     }
 
-    /// Drops the legacy accounts that now live in the accounts folder, keeping the on switch of
-    /// each. `moved` pairs a service slug with whether it was on.
-    // TODO(0.52.0): remove with `Values::legacy_scrobbling`.
-    pub(crate) fn forget_legacy_scrobbling(
-        &mut self,
-        moved: &[(String, bool)],
-        cx: &mut Context<Self>,
-    ) {
-        if moved.is_empty() {
-            return;
-        }
-        for (service, enabled) in moved {
-            self.values.legacy_scrobbling.remove(service);
-            if !enabled {
-                self.values.scrobbling_off.insert(service.clone());
-            }
-        }
-        self.schedule_save(cx);
-    }
-
     pub fn table(&self, table: &str) -> Layout {
         self.state.tables.get(table).cloned().unwrap_or_default()
     }
 
+    /// Saves quietly: a column drag calls this on every move, and the table already shows the
+    /// layout it hands in, while waking every settings observer would rebuild far more.
     pub fn set_table(&mut self, table: &str, layout: Layout, cx: &mut Context<Self>) {
         if self.state.tables.get(table) == Some(&layout) {
             return;
         }
         self.state.tables.insert(table.to_owned(), layout);
-        self.schedule_state_save(cx);
+        self.save_state_quietly(cx);
     }
 
     pub fn view_or(&self, table: &str, fallback: Mode) -> Mode {
@@ -2453,7 +2578,8 @@ impl AppSettings {
         self.save_state_quietly(cx);
     }
 
-    /// Saves quietly, since playback calls this on every position tick.
+    /// Saves quietly, since playback calls this every few seconds while it plays. Only the
+    /// position is written, not the whole state with the queue it carries.
     pub fn set_resume_position(&mut self, position: f32, cx: &mut Context<Self>) {
         let Some(resume) = self.state.resume.as_mut() else {
             return;
@@ -2462,7 +2588,24 @@ impl AppSettings {
             return;
         }
         resume.position = position;
-        self.save_state_quietly(cx);
+        // a whole save on its way carries the position with the rest
+        if self.state_changed {
+            return;
+        }
+        self.store.stage_position(position);
+        self.save_position = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SAVE_DELAY).await;
+            let Ok(store) = this.update(cx, |this, _| this.store.clone()) else {
+                return;
+            };
+            let written = cx
+                .background_executor()
+                .spawn(async move { store.write_staged() })
+                .await;
+            if let Err(error) = written {
+                log::error!("settings: cannot save the resume position: {error:#}");
+            }
+        }));
     }
 
     /// Pins at `gap`, a slot counted among the pins of the providers in `slugs`. An existing pin
@@ -2488,16 +2631,28 @@ impl AppSettings {
         self.schedule_state_save(cx);
     }
 
+    /// Saves quietly: a drag of the edge calls this on every move, and the sidebar holds its
+    /// own width and fold while it runs, reading these only when it is built.
     pub fn set_sidebar(&mut self, width: f32, open: bool, rail: bool, cx: &mut Context<Self>) {
+        if self.state.sidebar_width == width
+            && self.state.sidebar_open == open
+            && self.state.sidebar_rail == rail
+        {
+            return;
+        }
         self.state.sidebar_width = width;
         self.state.sidebar_open = open;
         self.state.sidebar_rail = rail;
-        self.schedule_state_save(cx);
+        self.save_state_quietly(cx);
     }
 
+    /// Saves quietly, for the same reason as `set_sidebar`.
     pub fn set_sidebar_right_width(&mut self, width: f32, cx: &mut Context<Self>) {
+        if self.state.sidebar_right_width == width {
+            return;
+        }
         self.state.sidebar_right_width = width;
-        self.schedule_state_save(cx);
+        self.save_state_quietly(cx);
     }
 
     pub fn set_sidebar_right_open(&mut self, open: bool, cx: &mut Context<Self>) {
@@ -2846,6 +3001,11 @@ impl AppSettings {
         self.schedule_save(cx);
     }
 
+    pub fn set_row_size(&mut self, rows: RowSize, cx: &mut Context<Self>) {
+        self.values.appearance.row_size = rows.id().to_owned();
+        self.schedule_save(cx);
+    }
+
     /// Saves the page width and redraws every window, since each page reads it while rendering.
     pub fn set_page_width(&mut self, width: PageWidth, cx: &mut Context<Self>) {
         if self.page_width() == width {
@@ -3042,6 +3202,7 @@ impl AppSettings {
     pub fn save_state_on_quit(&mut self, cx: &mut Context<Self>) {
         cx.on_app_quit(|this, _| {
             this.save_state = None;
+            this.save_position = None;
             if this.state_changed {
                 this.stage_state();
             }
@@ -3241,12 +3402,22 @@ impl AppSettings {
                 }
             }
         }));
-        trigger.send(FileChanges::ALL).ok();
+        // An edit made between `load` and the watch would go unseen, and app saves would then
+        // refuse to overwrite it. Reading the one settings file again is a byte comparison when
+        // nothing changed. The themes are not read again: they cost far more, and a missed edit
+        // there only shows at the next one.
+        trigger
+            .send(FileChanges {
+                settings: true,
+                themes: false,
+            })
+            .ok();
     }
 
     /// Reloads changed sources together so a theme and its selection appear at once.
     fn reload_files(&mut self, changed: FileChanges, cx: &mut Context<Self>) -> FileChanges {
         let previous_theme = self.theme_overrides();
+        let was_writable = self.writable;
         let (themes_changed, themes_retry) = if changed.themes {
             let loaded = themes::load(&themes_path(&self.path), &self.themes);
             let different = loaded.themes != self.themes;
@@ -3266,7 +3437,8 @@ impl AppSettings {
         if settings_changed || previous_theme != self.theme_overrides() {
             cx.emit(Reloaded);
         }
-        if themes_changed || settings_changed {
+        // a file that recovers by being emptied or deleted changes no value but unblocks observers
+        if themes_changed || settings_changed || self.writable != was_writable {
             cx.notify();
         }
         FileChanges {
@@ -3526,28 +3698,10 @@ fn save_settings(path: &Path, bytes: &[u8], previous: Option<&[u8]>) -> Result<(
     if let Some(previous) =
         previous.filter(|previous| serde_json::from_slice::<Values>(json(previous)).is_ok())
     {
-        write_settings(
-            &path.with_file_name("sonora.backup.json"),
-            &without_scrobbling(previous),
-        )
-        .context("cannot back up settings")?;
+        write_settings(&path.with_file_name("sonora.backup.json"), previous)
+            .context("cannot back up settings")?;
     }
     write_settings(path, bytes)
-}
-
-/// Settings without the scrobbling accounts an older Sonora kept in them, so the backup of the
-/// file they are moved out of does not keep a copy. Settings without them come back unchanged.
-// TODO(0.52.0): remove with `Values::legacy_scrobbling` and back up `previous` as it is.
-fn without_scrobbling(previous: &[u8]) -> std::borrow::Cow<'_, [u8]> {
-    let Ok(mut values) =
-        serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(json(previous))
-    else {
-        return previous.into();
-    };
-    if values.remove("scrobbling").is_none() {
-        return previous.into();
-    }
-    serde_json::to_vec_pretty(&values).map_or_else(|_| previous.into(), Into::into)
 }
 
 /// Replaces settings with a synced file beside the destination, so an interrupted save leaves
@@ -3599,6 +3753,31 @@ fn write_settings(path: &Path, bytes: &[u8]) -> Result<()> {
         log::debug!("settings: cannot sync {}: {error}", parent.display());
     }
     Ok(())
+}
+
+/// Writes the staged runtime state and position in one transaction. The runtime state carries
+/// the position it was encoded with, so it drops the position's own row, and a position staged
+/// after it goes over it.
+fn write_state(connection: &rusqlite::Connection, staged: &Staged) -> rusqlite::Result<()> {
+    let transaction = connection.unchecked_transaction()?;
+    let put = |key: &str, value: &str| {
+        transaction.execute(
+            "INSERT INTO app_state (key, value) VALUES (?, ?)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )
+    };
+    if let Some(runtime) = &staged.runtime {
+        put(RUNTIME, runtime)?;
+        transaction.execute(
+            "DELETE FROM app_state WHERE key = ?",
+            params![RESUME_POSITION],
+        )?;
+    }
+    if let Some(position) = staged.position {
+        put(RESUME_POSITION, &position.to_string())?;
+    }
+    transaction.commit()
 }
 
 /// Locks `mutex` even after a panic elsewhere poisoned it, since neither the kept connection nor

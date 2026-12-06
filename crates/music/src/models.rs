@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+use std::hash::Hash;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -50,7 +52,7 @@ impl Contributor {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ArtistRef {
     pub name: String,
@@ -60,6 +62,35 @@ pub struct ArtistRef {
     /// on YouTube. Search does not offer such a channel as an artist.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub channel: bool,
+}
+
+/// How much a local scan may take from what the previous one recorded. The variants run from
+/// the cheapest to the most thorough, so two pending requests merge into the larger one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ScanDepth {
+    /// Trusts every folder whose modification time has not moved, so an edit in place goes
+    /// unnoticed. Startup and Oto's own tag edits use it.
+    #[default]
+    Quick,
+    /// The Refresh button. It means `Changed` when every folder sits on a local disk and `Quick`
+    /// when any of them is on network storage, where a stat per file costs a round trip.
+    Refresh,
+    /// Lists every folder and stats every file, then reads the tags again of every file whose
+    /// modification time or size moved.
+    Changed,
+    /// Reads the tags of every file again, whatever the index holds for it.
+    Full,
+}
+
+/// Diagnostics and exact file moves discovered by a local library scan.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ScanReport {
+    pub issues: Vec<String>,
+    pub moved: Vec<(String, String)>,
+    pub moved_albums: Vec<(String, String)>,
+    /// Original file IDs proving the folder scope of each durable album alias.
+    pub album_move_paths: std::collections::HashMap<String, Vec<String>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,6 +103,11 @@ pub struct Credit {
 
 /// A song or episode as a provider lists it. The default is an unplayable track with no id, so a
 /// caller that builds one from `..Default::default()` sets `playable` itself.
+///
+/// A library holds tens of thousands of these, and every queue, history and page holds clones,
+/// so the album, cover and artist text is shared rather than owned: tracks of one album point at
+/// one copy once [`share_text`] has run over them, and a clone copies no text. What only some
+/// providers fill in lives in [`TrackMeta`], boxed only when a provider fills any of it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Track {
@@ -82,27 +118,108 @@ pub struct Track {
     /// `mark_subtitle`. Zero when there is none.
     pub subtitle_len: u16,
     pub playable: bool,
-    pub artists: String,
-    pub artist_refs: Vec<ArtistRef>,
-    pub album: String,
+    pub artists: Arc<str>,
+    pub artist_refs: Arc<[ArtistRef]>,
+    pub album: Arc<str>,
     /// Who the album is credited to, as the provider names it. Empty when the provider does not
     /// say, rather than the track's own artists.
-    pub album_artist: String,
-    pub album_id: Option<String>,
-    pub cover: Option<String>,
+    pub album_artist: Arc<str>,
+    pub album_id: Option<Arc<str>>,
+    pub cover: Option<Arc<str>>,
     pub duration: Duration,
     pub added_at: Option<i64>,
-    pub added_by: Option<Arc<Contributor>>,
-    pub playcount: Option<u64>,
     pub popularity: u32,
     pub explicit: bool,
     pub track_number: u32,
     pub disc_number: u32,
     pub tags: Vec<String>,
+    /// Stored as the top-level fields it always was, so rows written by any build read back.
+    #[serde(flatten)]
+    pub meta: Meta,
+}
+
+/// What only some providers know about a track. YouTube Music and Tidal list tracks with none of
+/// it, so a [`Track`] keeps it in a [`Meta`] that boxes it only when some of it is known.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TrackMeta {
+    pub added_by: Option<Arc<Contributor>>,
+    pub playcount: Option<u64>,
     pub languages: Vec<String>,
     pub credits: Vec<Credit>,
-    #[serde(default)]
-    pub format: Option<String>,
+    /// The classical work the track is a movement of, such as a symphony, so an album can head
+    /// each work's tracks with its name. Left out of a stored row when unknown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub work: Option<String>,
+}
+
+/// What a track with no [`TrackMeta`] reads as.
+static NO_META: TrackMeta = TrackMeta {
+    added_by: None,
+    playcount: None,
+    languages: Vec::new(),
+    credits: Vec::new(),
+    work: None,
+};
+
+impl TrackMeta {
+    /// Whether the provider knew none of it.
+    pub fn is_empty(&self) -> bool {
+        *self == NO_META
+    }
+}
+
+/// A track's [`TrackMeta`], boxed only while some of it is known: it never holds an empty box,
+/// so a track that knows none of it costs a pointer. It reads as the meta itself, empty when
+/// nothing is known, and changes through [`Meta::edit`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Meta(Option<Box<TrackMeta>>);
+
+impl Meta {
+    /// Changes the meta, boxing it only when some of it is known afterwards. Clearing the last
+    /// known field drops the box, and a change to a track that knows nothing allocates nothing
+    /// unless it adds something.
+    pub fn edit(&mut self, edit: impl FnOnce(&mut TrackMeta)) {
+        match &mut self.0 {
+            Some(meta) => {
+                edit(meta);
+                if meta.is_empty() {
+                    self.0 = None;
+                }
+            }
+            None => {
+                let mut meta = TrackMeta::default();
+                edit(&mut meta);
+                *self = meta.into();
+            }
+        }
+    }
+}
+
+impl From<TrackMeta> for Meta {
+    fn from(meta: TrackMeta) -> Self {
+        Self((!meta.is_empty()).then(|| Box::new(meta)))
+    }
+}
+
+impl std::ops::Deref for Meta {
+    type Target = TrackMeta;
+
+    fn deref(&self) -> &TrackMeta {
+        self.0.as_deref().unwrap_or(&NO_META)
+    }
+}
+
+impl Serialize for Meta {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        (**self).serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for Meta {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        TrackMeta::deserialize(deserializer).map(Self::from)
+    }
 }
 
 /// An internet radio station: a name and the address of a stream that never ends. Sonora keeps
@@ -129,7 +246,7 @@ impl RadioStation {
         Track {
             id: Some(format!("{}{}", crate::STATION_PREFIX, self.address)),
             name: self.name.clone(),
-            cover: self.cover.clone(),
+            cover: self.cover.as_deref().map(Arc::from),
             playable: true,
             ..Track::default()
         }
@@ -317,6 +434,37 @@ impl Track {
     }
 }
 
+/// Points the album, cover and artist text that `tracks` repeat at one copy each. A provider
+/// builds every track's text apart, so a batch of whole albums holds a copy per track until this
+/// runs over it. Run it on a batch that is kept, such as a library or a long playlist.
+pub fn share_text<'a>(tracks: impl IntoIterator<Item = &'a mut Track>) {
+    // Seeded with the empty values, which share a static copy and never allocate.
+    let mut text = HashSet::from([Arc::<str>::default()]);
+    let mut artists = HashSet::from([Arc::<[ArtistRef]>::default()]);
+    for track in tracks {
+        let fields = [
+            &mut track.artists,
+            &mut track.album,
+            &mut track.album_artist,
+        ];
+        let optional = [&mut track.album_id, &mut track.cover];
+        for field in fields.into_iter().chain(optional.into_iter().flatten()) {
+            share(&mut text, field);
+        }
+        share(&mut artists, &mut track.artist_refs);
+    }
+}
+
+/// Swaps `value` for the copy `seen` holds of it, or keeps it as that copy.
+fn share<T: Eq + Hash + ?Sized>(seen: &mut HashSet<Arc<T>>, value: &mut Arc<T>) {
+    match seen.get(&**value) {
+        Some(kept) => value.clone_from(kept),
+        None => {
+            seen.insert(Arc::clone(value));
+        }
+    }
+}
+
 /// The label MusicBrainz tags a release with when it has none.
 const NO_LABEL: &str = "[no label]";
 
@@ -329,6 +477,21 @@ fn is_no_label(label: &str) -> bool {
 pub struct AlbumDetail {
     pub album: Album,
     pub tracks: Vec<Track>,
+    /// The provider's countdown target, in Unix seconds, when it publishes one.
+    pub release_at: Option<i64>,
+}
+
+impl AlbumDetail {
+    /// Keeps the tracks a pre-release cannot play yet listed without an id, so nobody can save,
+    /// queue or download them before the album comes out.
+    pub fn hold_unreleased(&mut self) {
+        if self.release_at.is_none() {
+            return;
+        }
+        for track in self.tracks.iter_mut().filter(|track| !track.playable) {
+            track.id = None;
+        }
+    }
 }
 
 /// What an album page fills in once its tracks are already on screen: the releases the
@@ -525,6 +688,15 @@ pub struct Artist {
     pub followers: Option<u64>,
     pub top_tracks: Vec<Track>,
     pub albums: Vec<Album>,
+    pub upcoming_release: Option<UpcomingRelease>,
+}
+
+/// A release the provider puts on an artist page while its countdown runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpcomingRelease {
+    pub album: Album,
+    /// The provider's countdown target in Unix seconds.
+    pub release_at: i64,
 }
 
 /// What an artist page fills in once its overview is already on screen. Every list
@@ -567,12 +739,13 @@ impl Default for Lyrics {
 }
 
 impl Lyrics {
-    /// Plain unsynced lyrics, with a romanization for each line whose script has one. An LRC header
-    /// left in the text is dropped.
+    /// Plain unsynced lyrics without an LRC header left in the text. [`crate::lyrics::romanize::Romanizer`]
+    /// adds the romanization once the sheet is shown.
     pub fn plain(text: impl Into<String>) -> Self {
-        let text = crate::lyrics::lrc::untagged(&text.into());
-        let romanized = crate::lyrics::romanize::plain(&text);
-        Self::Plain { text, romanized }
+        Self::Plain {
+            text: crate::lyrics::lrc::untagged(&text.into()),
+            romanized: None,
+        }
     }
 
     pub fn synced(&self) -> bool {

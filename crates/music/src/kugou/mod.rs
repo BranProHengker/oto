@@ -170,6 +170,10 @@ struct Song {
 }
 
 impl Song {
+    fn length(&self) -> Option<Duration> {
+        (self.duration > 0).then(|| Duration::from_secs(self.duration))
+    }
+
     fn display_title(&self, query_title: &str) -> String {
         if let Some((_, rest)) = self.filename.split_once(" - ") {
             let rest = rest.trim();
@@ -326,7 +330,13 @@ fn shortlist(mut songs: Vec<Song>, query: &LyricsQuery) -> Vec<Song> {
         return Vec::new();
     };
 
-    songs.retain(|s| s.name == target_name);
+    songs.retain(|s| {
+        s.name == target_name
+            && (s.length().is_none_or(|d| {
+                query.duration.is_zero()
+                    || d.as_secs().abs_diff(query.duration.as_secs()) <= crate::lyrics::WAY_OFF
+            }))
+    });
 
     if !query.duration.is_zero() {
         songs.sort_by_key(|song| {

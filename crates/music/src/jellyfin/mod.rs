@@ -19,25 +19,20 @@ use reqwest::header::AUTHORIZATION;
 pub use client::JellyfinClient;
 pub use lyrics::JellyfinLyrics;
 
+use crate::features::{
+    CollectionRadio, Downloads, Keeps, PlainDownloads, Playcounts, PlaylistCovers,
+    PlaylistVisibility, Radio, Transcodes,
+};
 use crate::jellyfin::playback::Factory;
 use crate::{
-    Capabilities, Catalog, MusicApi as _, MusicProvider, PlaybackFactory, PromptSink,
-    ProviderSession, RadioSeed, Shape, SignIn, SignInFailure, SignInProblem, SignInPrompt,
+    Catalog, Features, MusicApi as _, MusicProvider, PlaybackFactory, PromptSink, ProviderSession,
+    Shape, SignIn, SignInFailure, SignInProblem, SignInPrompt,
 };
 
 /// The name the provider and its lyrics source go by. It is saved in settings and in the lyrics
 /// cache, so it must not change.
 pub(crate) const NAME: &str = "Jellyfin";
 
-/// Everything a streaming service offers, with the server converting on request and keeping
-/// playlist pictures of its own, downloads as plain files and an instant mix of any collection.
-const CAPABILITIES: Capabilities = Capabilities {
-    collection_radio: &[RadioSeed::Album, RadioSeed::Playlist, RadioSeed::Artist],
-    transcode: true,
-    playlist_covers: true,
-    plain_downloads: true,
-    ..Capabilities::ALL
-};
 /// How often a Quick Connect sign-in asks whether the code was approved, and for how long.
 const QUICK_CONNECT_POLL: Duration = Duration::from_secs(3);
 const QUICK_CONNECT_PATIENCE: Duration = Duration::from_secs(5 * 60);
@@ -49,6 +44,12 @@ pub struct JellyfinProvider;
 impl JellyfinProvider {
     pub fn new() -> Self {
         Self
+    }
+
+    /// A smaller copy of a Jellyfin cover that still covers `edge` physical pixels, for the
+    /// artwork cache. `None` for a url no Jellyfin server handed out.
+    pub fn thumbnail_at(cover: &str, edge: u32) -> Option<String> {
+        wire::thumbnail_at(cover, edge)
     }
 
     async fn connect(
@@ -217,16 +218,27 @@ fn log_out(credentials: auth::Credentials) {
 }
 
 /// A signed-in session. Its client carries the remote control, whose worker lives as long as the
-/// session's client does.
+/// session's client does. The server converts on request, keeps playlist pictures of its own,
+/// keeps downloads as plain files and makes an instant mix of any collection.
 fn session(client: JellyfinClient, profile: crate::UserProfile) -> ProviderSession {
     let client = client.clone().with_remote(remote::start(client));
+    let api = Arc::new(client.clone());
     ProviderSession {
         profile,
-        api: Arc::new(client.clone()),
+        features: Features::default()
+            .with::<dyn Radio>(api.clone())
+            .with::<dyn CollectionRadio>(api.clone())
+            .with::<dyn PlaylistCovers>(api.clone())
+            .with::<dyn PlaylistVisibility>(api.clone())
+            .fact(Playcounts)
+            .fact(Transcodes)
+            .fact(Keeps)
+            .fact(Downloads)
+            .fact(PlainDownloads),
+        api,
         playback: Arc::new(Factory::new(client)),
         shape: Shape::Catalog(Catalog::Fixed),
         authenticated: true,
-        capabilities: CAPABILITIES,
     }
 }
 

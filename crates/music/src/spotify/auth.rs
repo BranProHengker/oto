@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use anyhow::{Context as _, Result, anyhow};
 
+use crate::connect::Pairing;
 use crate::spotify::offline;
 use crate::vault::Vault;
 use crate::{PromptSink, SignInFailure, SignInProblem, SignInPrompt, credentials};
@@ -242,6 +243,59 @@ fn classify(message: &str) -> SignInProblem {
 
 pub fn forget(config: &AuthConfig) {
     credentials::remove(&config.file());
+}
+
+/// Trades the session's login5 bearer for a single-use authorization code that signs the Connect
+/// device behind `pairing.client_id` in as this account, bound to its PKCE `challenge` and DPoP
+/// key thumbprint `jkt`.
+pub(crate) async fn pairing_code(session: &Session, pairing: &Pairing) -> Result<String> {
+    #[derive(serde::Deserialize)]
+    struct Exchanged {
+        access_token: String,
+    }
+
+    let token = session
+        .login5()
+        .auth_token()
+        .await
+        .context("cannot obtain Spotify access token")?;
+    let http = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .context("cannot build an http client")?;
+    let reply: Exchanged = http
+        .post("https://accounts.spotify.com/api/token")
+        .form(&[
+            (
+                "grant_type",
+                "urn:ietf:params:oauth:grant-type:token-exchange",
+            ),
+            ("subject_token", token.access_token.as_str()),
+            (
+                "subject_token_type",
+                "urn:ietf:params:oauth:token-type:access_token",
+            ),
+            (
+                "requested_token_type",
+                "urn:spotify:params:oauth:authorization_code",
+            ),
+            ("client_id", DEFAULT_CLIENT_ID),
+            ("resource", "urn:spotify:resources:connect"),
+            ("scope", "streaming"),
+            ("audience", pairing.client_id.as_str()),
+            ("code_challenge", pairing.challenge.as_str()),
+            ("code_challenge_method", "S256"),
+            ("dpop_jkt", pairing.jkt.as_str()),
+        ])
+        .send()
+        .await
+        .context("cannot reach Spotify's token exchange")?
+        .error_for_status()
+        .context("Spotify refused the pairing code exchange")?
+        .json()
+        .await
+        .context("cannot decode the pairing code exchange")?;
+    Ok(reply.access_token)
 }
 
 pub(crate) fn session(config: &AuthConfig) -> Result<Session> {

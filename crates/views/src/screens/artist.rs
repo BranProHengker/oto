@@ -1,11 +1,11 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use gpui::accesskit::{Role, Toggled};
+use gpui::accesskit::Role;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, FontWeight, Pixels, Point, Render, ScrollHandle,
-    ScrollWheelEvent, SharedString, WeakEntity, Window, div, linear_color_stop, linear_gradient,
+    AnyElement, App, ClickEvent, Context, Entity, FontWeight, Pixels, Point, Render, ScrollEvent,
+    ScrollHandle, SharedString, Task, WeakEntity, Window, div, linear_color_stop, linear_gradient,
     point, px, relative,
 };
 
@@ -13,14 +13,15 @@ use crate::chrome::Chrome;
 use crate::shared::blend::Joined;
 use crate::shared::cells;
 use i18n::t;
+use music::features::Playcounts;
 use music::{SavedArtist, Track};
 use state::{AppSettings, ArtistDetail, Origin, Playback, Shelf, Sonora};
 use ui::ActiveTheme as _;
 use ui::Listing as _;
 use ui::{
     Artwork, Button, Card, Deck, MIN_CONTENT, Modal, Mode, Pending, Picker, Pin, PinKind, Popovers,
-    Popup, Scrollbar, Scroller, TableDelegate, TableEvent, TableState, Text, effects, scrolled,
-    snapped, spoken, table,
+    Popup, Scrollbar, Scroller, TabBar, TableDelegate, TableEvent, TableState, Text, effects,
+    scrolled, snapped, spoken, table,
 };
 
 use crate::chrome::tools;
@@ -28,6 +29,7 @@ use crate::chrome::{Tool, Toolbar, Tooled};
 use crate::shared::about::{AboutArtist, about_modal};
 use crate::shared::album_grid::CardGrid;
 use crate::shared::cards::{self, ReleaseFilter};
+use crate::shared::countdown;
 use crate::shared::cover_viewer::CoverViewer;
 use crate::shared::hero::{HeroMetaStrip, HeroPlayButton, PageHero};
 use crate::shared::menus::{ItemMenu, artist_menu};
@@ -41,8 +43,6 @@ const SECTION: &str = "artist";
 const RELEASE_ROWS: usize = 2;
 const LISTED: usize = 5;
 const LISTED_MAX: usize = 10;
-/// The outline of a release filter chip, above and below its label.
-const CHIP_OUTLINE: Pixels = px(1.);
 /// The favorites dialog gives two song columns enough room for titles and controls.
 const FAVORITES_WIDTH: f32 = 5.;
 /// The least and the most room the banner adds above the hero, as shares of the cover's edge.
@@ -156,6 +156,7 @@ pub(crate) struct ArtistView {
     /// The recommendation rails under the releases, in page order: appears-on.
     rails: Vec<Rail>,
     cover_viewer: Entity<CoverViewer>,
+    countdown_tick: Option<Task<()>>,
 }
 
 impl ArtistView {
@@ -176,8 +177,8 @@ impl ArtistView {
             Sonora::global(cx)
                 .session
                 .read(cx)
-                .capabilities()
-                .playcounts,
+                .features_of(Shelf::Streaming)
+                .has::<Playcounts>(),
         );
         let table = cx.new(|cx| {
             let menu_scrollbar = cx.new(|_| Scrollbar::inset().watching(id));
@@ -316,6 +317,7 @@ impl ArtistView {
             release_tile: Pixels::ZERO,
             rails: Vec::new(),
             cover_viewer,
+            countdown_tick: None,
         }
     }
 
@@ -345,8 +347,11 @@ impl ArtistView {
 
     fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
         self.mode = mode;
-        if mode == Mode::List {
-            self.table.clone().set_width(self.width, cx);
+        match mode {
+            Mode::List => self.table.clone().set_width(self.width, cx),
+            Mode::Grid => self
+                .scrollbar
+                .update(cx, |bar, cx| bar.clear_table_marker(cx)),
         }
         self.track_context = None;
         self.settings
@@ -566,15 +571,11 @@ impl ArtistView {
     fn favorite_button(&self, cx: &App) -> Option<Button> {
         let theme = *cx.theme();
         let target = self.saved_artist(cx)?;
-        // A provider with no followed artists has nothing for this to toggle.
-        if !Sonora::global(cx)
+        // Without a provider holding the artist there is nothing for this to toggle.
+        Sonora::global(cx)
             .session
             .read(cx)
-            .capabilities_of(Shelf::of(&target.id))
-            .follow_artists
-        {
-            return None;
-        }
+            .client_of(Shelf::of(&target.id))?;
         let library = Sonora::global(cx).library.clone();
         let saved = library.read(cx).saved_artist(&target.id);
 
@@ -671,12 +672,7 @@ impl ArtistView {
         self.release_padding_offset = offset;
     }
 
-    fn release_scroll(
-        &mut self,
-        event: &ScrollWheelEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn release_scroll(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
         let upward = event.delta.pixel_delta(window.line_height()).y;
         if upward <= Pixels::ZERO || self.release_padding <= Pixels::ZERO {
             return;
@@ -746,6 +742,56 @@ impl ArtistView {
 
         let at = (-scroll.offset().y + moved).max(Pixels::ZERO);
         scroll.set_offset(point(Pixels::ZERO, -at));
+    }
+
+    /// Links to the album the provider highlights while its countdown is active. Once the
+    /// countdown ends the page fetches the artist again, which brings the release into the
+    /// discography.
+    fn upcoming_release(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let release_at = self
+            .detail
+            .read(cx)
+            .artist()
+            .and_then(|artist| artist.upcoming_release.as_ref())
+            .map(|release| release.release_at);
+        let Some(remaining) = countdown::label(release_at, &mut self.countdown_tick, cx) else {
+            if release_at.is_some() {
+                let detail = self.detail.clone();
+                cx.defer(move |cx| detail.update(cx, |detail, cx| detail.reload_released(cx)));
+            }
+            return None;
+        };
+        let release = self
+            .detail
+            .read(cx)
+            .artist()
+            .and_then(|artist| artist.upcoming_release.as_ref());
+        let album = &release?.album;
+        let opened = SharedString::from(album.id.clone());
+        let id = (gpui::ElementId::from("upcoming-release"), opened.clone());
+        Some(
+            div()
+                .pt_6()
+                .child(
+                    ui::spoken_heading(
+                        "artist-countdown-heading",
+                        t!("release-countdown-heading"),
+                        2,
+                        cx,
+                    )
+                    .pb_2(),
+                )
+                .child(
+                    Card::new(id, album.name.clone())
+                        .cover(album.cover.clone().or_else(|| album.cover_large.clone()))
+                        .description(remaining.clone())
+                        .meta(remaining)
+                        .press(move |_, _, cx| {
+                            router::navigate(router::Destination::Album(opened.clone()), cx)
+                        }),
+                )
+                .into_any_element(),
+        )
     }
 
     /// The Releases grid. The rows go into a `Deck`, so an artist with a long discography
@@ -856,34 +902,25 @@ impl ArtistView {
                         .child(label)
                 })
                 .when(!filters.is_empty(), |this| {
-                    this.child(
-                        div()
-                            .flex()
-                            .gap_1()
-                            .children(filters.into_iter().map(|filter| {
-                                Button::new(filter.id())
-                                    .label(filter.label())
-                                    .small()
-                                    .outline()
-                                    // The label's line fills the chip inside its outline, so
-                                    // the label sits on whole pixels in the middle of it.
-                                    .line_height(theme.metrics.control_small - CHIP_OUTLINE * 2.)
-                                    .selected(self.release_filter == filter)
-                                    .aria_toggled(Toggled::from(self.release_filter == filter))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        if this.release_filter == filter {
-                                            return;
-                                        }
-                                        this.set_release_view(
-                                            filter,
-                                            false,
-                                            grid.columns,
-                                            window,
-                                            cx,
-                                        );
-                                    }))
-                            })),
-                    )
+                    let chosen = self.release_filter;
+                    let bar = TabBar::new("artist-release-filters")
+                        .name(t!("artist-releases"))
+                        .max_w_full()
+                        .items(filters.into_iter().map(|filter| {
+                            Button::new(filter.id())
+                                .label(filter.label())
+                                .small()
+                                .ghost()
+                                .selected(chosen == filter)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    if this.release_filter == filter {
+                                        return;
+                                    }
+                                    this.set_release_view(filter, false, grid.columns, window, cx);
+                                }))
+                        }));
+                    // The column would stretch the bar to its full width.
+                    this.child(div().flex().child(bar))
                 })
                 .child(releases)
                 .children(self.release_toggle(grid.columns, cx))
@@ -1371,6 +1408,7 @@ impl Render for ArtistView {
             Mode::List => self.listed(cx),
         };
         let favorites = self.favorites_link(cx);
+        let upcoming = self.upcoming_release(cx);
         let grid = self.releases(window, cx);
         let about = self.about(cx);
         while self.rails.is_empty() {
@@ -1390,7 +1428,7 @@ impl Render for ArtistView {
             .px(inset)
             .pt(inset)
             .pb(inset)
-            .on_scroll_wheel(cx.listener(Self::release_scroll))
+            .on_scroll(cx.listener(Self::release_scroll))
             .child(
                 div()
                     .relative()
@@ -1418,6 +1456,7 @@ impl Render for ArtistView {
                 div()
                     .map(|this| sides.pad(this))
                     .child(tracks)
+                    .children(upcoming)
                     .children(grid)
                     .children(rails)
                     .children(about),

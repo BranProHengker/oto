@@ -14,7 +14,7 @@ use protobuf::{EnumOrUnknown, Message as _};
 
 use crate::spotify::pace::paced;
 use crate::spotify::{collection2, wire};
-use crate::{ArtistRef, Credit, Track};
+use crate::{ArtistRef, Credit, Meta, Track, TrackMeta};
 
 const TRACK_PREFIX: &str = "spotify:track:";
 const UNKNOWN: &str = "Unknown";
@@ -126,56 +126,61 @@ fn track_from(uri: &str, track: &TrackMessage) -> Track {
             .unwrap_or(UNKNOWN)
             .to_owned(),
         subtitle_len: 0,
-        artists,
-        artist_refs,
+        artists: artists.into(),
+        artist_refs: artist_refs.into(),
         album: track
             .album
             .as_ref()
             .and_then(|album| non_empty(album.name.as_deref()))
             .unwrap_or_default()
-            .to_owned(),
+            .into(),
         album_artist: track
             .album
             .iter()
             .flat_map(|album| &album.artist)
             .filter_map(|artist| non_empty(artist.name.as_deref()))
             .collect::<Vec<_>>()
-            .join(", "),
-        album_id: track.album.as_ref().and_then(|album| base62(album.gid())),
-        cover: track.album.as_ref().and_then(cover_url),
+            .join(", ")
+            .into(),
+        album_id: track
+            .album
+            .as_ref()
+            .and_then(|album| base62(album.gid()))
+            .map(Into::into),
+        cover: track.album.as_ref().and_then(cover_url).map(Into::into),
         duration: Duration::from_millis(track.duration.unwrap_or_default().max(0) as u64),
         added_at: None,
-        added_by: None,
-        playcount: None,
         popularity: track.popularity.unwrap_or_default().clamp(0, 100) as u32,
         explicit: track.explicit.unwrap_or_default(),
         track_number: track.number.unwrap_or_default().max(0) as u32,
         disc_number: track.disc_number.unwrap_or_default().max(0) as u32,
         tags: track.tags.clone(),
-        languages: track.language_of_performance.clone(),
-        credits: track
-            .artist_with_role
-            .iter()
-            .filter_map(|credit| {
-                let name = non_empty(credit.artist_name.as_deref())?.to_owned();
-                let role = match credit.role.map(|role| role.value()) {
-                    Some(1) => "Main artist",
-                    Some(2) => "Featured artist",
-                    Some(3) => "Remixer",
-                    Some(4) => "Actor",
-                    Some(5) => "Composer",
-                    Some(6) => "Conductor",
-                    Some(7) => "Orchestra",
-                    _ => "Performer",
-                };
-                Some(Credit {
-                    name,
-                    role: role.to_owned(),
-                    id: base62(credit.artist_gid()),
+        meta: Meta::from(TrackMeta {
+            languages: track.language_of_performance.clone(),
+            credits: track
+                .artist_with_role
+                .iter()
+                .filter_map(|credit| {
+                    let name = non_empty(credit.artist_name.as_deref())?.to_owned();
+                    let role = match credit.role.map(|role| role.value()) {
+                        Some(1) => "Main artist",
+                        Some(2) => "Featured artist",
+                        Some(3) => "Remixer",
+                        Some(4) => "Actor",
+                        Some(5) => "Composer",
+                        Some(6) => "Conductor",
+                        Some(7) => "Orchestra",
+                        _ => "Performer",
+                    };
+                    Some(Credit {
+                        name,
+                        role: role.to_owned(),
+                        id: base62(credit.artist_gid()),
+                    })
                 })
-            })
-            .collect(),
-        format: None,
+                .collect(),
+            ..TrackMeta::default()
+        }),
     }
 }
 

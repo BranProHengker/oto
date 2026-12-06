@@ -10,8 +10,8 @@ use serde::Deserialize;
 
 use crate::escape;
 use crate::{
-    Album, ArtistRef, CoverSize, Credit, Encoding, Genre, LyricsLine, LyricsWord, Playlist,
-    ReleaseType, SavedArtist, Track, UserProfile, Voice, iso_8601_to_epoch,
+    Album, ArtistRef, CoverSize, Credit, Encoding, Genre, LyricsLine, LyricsWord, Meta, Playlist,
+    ReleaseType, SavedArtist, Track, TrackMeta, UserProfile, Voice, iso_8601_to_epoch,
 };
 
 /// Jellyfin counts time in ticks of 100 nanoseconds.
@@ -318,24 +318,29 @@ impl Covers {
             name: item.name.clone().unwrap_or_default(),
             subtitle_len: 0,
             playable: true,
-            artists,
-            artist_refs,
-            album: item.album.clone().unwrap_or_default(),
-            album_artist: item.album_artist.clone().unwrap_or_default(),
-            album_id: item.album_id.clone().filter(|id| !id.is_empty()),
-            cover,
+            artists: artists.into(),
+            artist_refs: artist_refs.into(),
+            album: item.album.as_deref().unwrap_or_default().into(),
+            album_artist: item.album_artist.as_deref().unwrap_or_default().into(),
+            album_id: item
+                .album_id
+                .as_deref()
+                .filter(|id| !id.is_empty())
+                .map(Into::into),
+            cover: cover.map(Into::into),
             duration: item.duration(),
             added_at: iso_8601_to_epoch(item.date_created.as_deref()),
-            added_by: None,
-            playcount: item.user_data.as_ref().and_then(|data| data.play_count),
             popularity: 0,
             explicit: false,
             track_number: item.index_number.unwrap_or(0),
             disc_number: item.parent_index_number.unwrap_or(1).max(1),
             tags: item.genres,
-            languages: Vec::new(),
-            credits,
-            format: item.container.as_deref().map(|c| c.to_uppercase()),
+            meta: Meta::from(TrackMeta {
+                playcount: item.user_data.as_ref().and_then(|data| data.play_count),
+                credits,
+                ..TrackMeta::default()
+            }),
+            ..Track::default()
         }
     }
 
@@ -561,4 +566,16 @@ fn credits(item: &Item, artists: &[ArtistRef]) -> Vec<Credit> {
         })
         .chain(others)
         .collect()
+}
+
+/// Shrinks the size limits on an image URL built by [`Covers`], leaving room for a wide picture.
+/// Returns `None` if the URL has no supported size limits or cannot shrink.
+pub fn thumbnail_at(url: &str, edge: u32) -> Option<String> {
+    let (base, sides) = url.rsplit_once("&maxWidth=")?;
+    let (width, height) = sides.split_once("&maxHeight=")?;
+    if width != height || !base.contains("/Images/Primary?tag=") {
+        return None;
+    }
+    let side = crate::cover::fitted_thumbnail_side(edge, width.parse().ok()?)?;
+    Some(format!("{base}&maxWidth={side}&maxHeight={side}"))
 }

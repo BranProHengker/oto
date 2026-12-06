@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result};
@@ -188,7 +189,7 @@ impl Store {
         let rows = query
             .query_map(params![scope, LOCAL_LIMIT as i64], |row| {
                 let refs = row.get_ref(5)?.as_str()?;
-                let artist_refs: Vec<ArtistRef> = serde_json::from_str(refs).unwrap_or_default();
+                let artist_refs: Arc<[ArtistRef]> = serde_json::from_str(refs).unwrap_or_default();
                 let played_at: i64 = row.get(1)?;
                 let duration: i64 = row.get(9)?;
                 Ok(Track {
@@ -196,24 +197,20 @@ impl Store {
                     name: row.get(2)?,
                     subtitle_len: 0,
                     playable: row.get(3)?,
-                    artists: row.get(4)?,
+                    artists: row.get::<_, String>(4)?.into(),
                     artist_refs,
-                    album: row.get(6)?,
-                    album_artist: String::new(),
-                    album_id: row.get(7)?,
-                    cover: row.get(8)?,
+                    album: row.get::<_, String>(6)?.into(),
+                    album_artist: Arc::from(""),
+                    album_id: row.get::<_, Option<String>>(7)?.map(Into::into),
+                    cover: row.get::<_, Option<String>>(8)?.map(Into::into),
                     duration: std::time::Duration::from_millis(duration.max(0) as u64),
                     added_at: Some(played_at / 1_000),
-                    added_by: None,
-                    playcount: None,
                     popularity: 0,
                     explicit: row.get(10)?,
                     track_number: 0,
                     disc_number: 0,
                     tags: Vec::new(),
-                    languages: Vec::new(),
-                    credits: Vec::new(),
-                    format: None,
+                    meta: music::Meta::default(),
                 })
             })
             .context("cannot read listening history")?;
@@ -590,11 +587,12 @@ impl History {
 
         let played_at = now();
         track.added_at = Some(played_at / 1_000);
+        // the oldest play goes first, so a full list never grows its buffer to take the newest
+        self.tracks.truncate(LOCAL_LIMIT.saturating_sub(1));
         self.tracks.insert(0, track.clone());
         if self.task.is_some() {
             self.pending.push(track.clone());
         }
-        self.tracks.truncate(LOCAL_LIMIT);
         self.state = HistoryState::Ready;
         cx.notify();
 

@@ -2,12 +2,13 @@ use gpui::accesskit::Role;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, Hsla, Pixels, Point, Render, ScrollHandle,
-    SharedString, WeakEntity, Window, div, px,
+    SharedString, Task, WeakEntity, Window, div, px,
 };
 
 use std::rc::Rc;
 
 use i18n::t;
+use music::features::PlaylistArrival;
 use music::{Album, AlbumDetail, Arrival, Playlist, ReleaseType, Track};
 use router::{Destination, navigate};
 use state::{
@@ -39,7 +40,7 @@ use crate::shared::shelves::{Rail, RailSpec};
 use crate::shared::tracks::{
     PlaybackStatus, TrackField, TrackSource, Tracks, drop_picked, playback_status, playlist_columns,
 };
-use crate::shared::{cells, page};
+use crate::shared::{cells, countdown, page};
 
 const PINNED: [&str; 3] = ["cover", "title", "name"];
 
@@ -85,8 +86,9 @@ impl Tracks for DetailTracks {
         Sonora::global(cx)
             .session
             .read(cx)
-            .capabilities_of(shelf)
-            .playlist_arrival
+            .features_of(shelf)
+            .get::<PlaylistArrival>()
+            .map(|arrival| arrival.0)
     }
 }
 
@@ -105,6 +107,7 @@ pub(crate) struct DetailView {
     shown: Option<String>,
     context_menu: Option<Point<Pixels>>,
     cover_viewer: Entity<CoverViewer>,
+    countdown_tick: Option<Task<()>>,
     toolbar: Entity<Toolbar>,
     popovers: Popovers,
     sliders: Sliders,
@@ -302,6 +305,7 @@ impl DetailView {
             shown: None,
             context_menu: None,
             cover_viewer,
+            countdown_tick: None,
             toolbar,
             popovers: Popovers::default(),
             sliders: Sliders::default(),
@@ -319,7 +323,10 @@ impl DetailView {
 
         let detail = self.detail.read(cx);
         let blend = detail.playlist().is_some_and(|list| list.blend);
-        let shared = detail.tracks().iter().any(|track| track.added_by.is_some());
+        let shared = detail
+            .tracks()
+            .iter()
+            .any(|track| track.meta.added_by.is_some());
         let columns = playlist_columns(blend, shared);
 
         self.table.update(cx, |table, cx| {
@@ -444,7 +451,7 @@ impl DetailView {
         if let Some(artist) = artist {
             strip = strip.item(cells::artist_links(
                 "detail-artist",
-                artist_refs,
+                &artist_refs,
                 artist,
                 muted,
             ));
@@ -641,7 +648,7 @@ impl DetailView {
         }
         let kind = detail.header()?.kind;
         let progress = downloads.read(cx).set(kind, &id);
-        if progress.is_none() && !sonora.session.read(cx).capabilities().downloads {
+        if progress.is_none() && !sonora.session.read(cx).downloads() {
             return None;
         }
         let album = detail.album().cloned();
@@ -675,7 +682,14 @@ impl DetailView {
                             return;
                         };
                         let tracks = page.tracks().to_vec();
-                        downloads.download_album(AlbumDetail { album, tracks }, cx);
+                        downloads.download_album(
+                            AlbumDetail {
+                                album,
+                                tracks,
+                                release_at: None,
+                            },
+                            cx,
+                        );
                     }
                     (None | Some(Progress::Failed), None, Some(playlist)) => {
                         downloads.download_playlist_by_id(playlist, cx);
@@ -888,6 +902,17 @@ impl Render for DetailView {
             weak.update(cx, |_, cx| cx.notify()).ok();
         });
         let rails = self.recommended(window, &notify, cx);
+        let release_at = self
+            .detail
+            .read(cx)
+            .header()
+            .and_then(|header| header.release_at);
+        let countdown = countdown::left(release_at, &mut self.countdown_tick, cx);
+        if release_at.is_some() && countdown.is_none() {
+            let detail = self.detail.clone();
+            cx.defer(move |cx| detail.update(cx, |detail, cx| detail.reload_released_album(cx)));
+        }
+        let countdown = countdown.map(|left| countdown::pill("album-release-countdown", left, cx));
 
         div()
             .relative()
@@ -901,6 +926,9 @@ impl Render for DetailView {
                     .pt(inset)
                     .pb(inset)
                     .child(div().px(inset).child(self.header(window, cx)))
+                    .when_some(countdown, |this, pill| {
+                        this.child(div().flex().px(inset).pb_6().child(pill))
+                    })
                     .child(page::bleed(table(&self.table), framed, cx))
                     .children(self.notices(cx))
                     .child(

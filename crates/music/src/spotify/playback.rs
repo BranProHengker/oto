@@ -385,6 +385,10 @@ impl MusicPlayer for Official {
     fn set_gain(&self, gain: f32) {
         self.engine.set_gain(gain);
     }
+
+    fn keeps_device(&self) -> bool {
+        cfg!(windows)
+    }
 }
 
 /// The librespot player with our sink behind it. Every method queues a command to librespot's

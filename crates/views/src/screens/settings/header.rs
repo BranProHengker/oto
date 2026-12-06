@@ -1,5 +1,5 @@
 use gpui::prelude::*;
-use gpui::{Context, Entity, Pixels, Render, Window, div, px};
+use gpui::{Context, Corners, Entity, Pixels, Render, Window, div, px};
 use router::{Destination, SettingsPage, SettingsTab, navigate};
 use ui::{ActiveTheme as _, Button, Room, TabBar, VeilEdge, VeilRamp, effects, veil};
 
@@ -122,7 +122,7 @@ impl Render for SettingsHeader {
                     layout.top,
                     BLUR,
                     theme.background,
-                    None,
+                    Corners::default(),
                     window,
                 ))
             })

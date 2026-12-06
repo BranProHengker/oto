@@ -25,6 +25,8 @@ pub const AVATAR: u32 = 210;
 
 /// What a mix id carries in front, to tell it from a playlist uuid.
 pub const MIX: &str = "mix:";
+/// Where Tidal serves every picture, by its uuid with each `-` turned into a `/`.
+const TIDAL_IMAGES: &str = "https://resources.tidal.com/images/";
 /// The size a genre image is asked for at. Tidal cuts genre art at 3:2 and has no square cut.
 const GENRE: &str = "640x426";
 /// The media tag of an album whose master Tidal serves in hi-res.
@@ -114,9 +116,31 @@ pub fn image(uuid: Option<&str>, size: u32) -> Option<String> {
         return Some(uuid.to_owned());
     }
     Some(format!(
-        "https://resources.tidal.com/images/{}/{size}x{size}.jpg",
+        "{TIDAL_IMAGES}{}/{size}x{size}.jpg",
         uuid.replace('-', "/")
     ))
+}
+
+/// Chooses a smaller Tidal cover that still covers `edge` and exists for every image kind
+/// served at the URL's current size. Returns `None` if no such size applies.
+pub fn thumbnail_at(url: &str, edge: u32) -> Option<String> {
+    let rest = url.strip_prefix(TIDAL_IMAGES)?;
+    let (path, file) = rest.rsplit_once('/')?;
+    let (width, height) = file.strip_suffix(".jpg")?.split_once('x')?;
+    if width != height || path.is_empty() {
+        return None;
+    }
+    let sizes: &[u32] = match width.parse::<u32>().ok()? {
+        // An album cover in a page header.
+        COVER_LARGE => &[160, 320, 640],
+        // An artist portrait in a page header, or the album cover drawn in its place.
+        PORTRAIT_LARGE => &[160, 320],
+        // A cover, portrait or playlist picture in a list.
+        COVER => &[160],
+        _ => return None,
+    };
+    let side = sizes.iter().find(|side| **side >= edge)?;
+    Some(format!("{TIDAL_IMAGES}{path}/{side}x{side}.jpg"))
 }
 
 /// A track out of a bare or wrapped track object. Videos, which share playlists and mixes
@@ -153,17 +177,15 @@ pub fn track(wrapper: &Value) -> Option<Track> {
         id: Some(id),
         name,
         playable,
-        artists,
-        artist_refs,
-        album: text(album, "title").unwrap_or_default().to_owned(),
+        artists: artists.into(),
+        artist_refs: artist_refs.into(),
+        album: text(album, "title").unwrap_or_default().into(),
         // the album a Tidal track carries has no artists
-        album_artist: String::new(),
-        album_id: album.get("id").and_then(self::id),
-        cover: image(text(album, "cover"), COVER),
+        album_artist: Default::default(),
+        album_id: album.get("id").and_then(self::id).map(Into::into),
+        cover: image(text(album, "cover"), COVER).map(Into::into),
         duration: Duration::from_secs(number(value, "duration").unwrap_or(0)),
         added_at: added(wrapper),
-        added_by: None,
-        playcount: None,
         popularity: count(value, "popularity").unwrap_or(0),
         explicit: value
             .get("explicit")
@@ -171,10 +193,6 @@ pub fn track(wrapper: &Value) -> Option<Track> {
             .unwrap_or(false),
         track_number: count(value, "trackNumber").unwrap_or(0),
         disc_number: count(value, "volumeNumber").unwrap_or(1),
-        tags: Vec::new(),
-        languages: Vec::new(),
-        credits: Vec::new(),
-        format: None,
         ..Track::default()
     };
     track.mark_subtitle(&subtitle);

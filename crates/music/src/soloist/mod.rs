@@ -23,6 +23,7 @@ mod pair;
 mod player;
 mod prefs;
 mod wire;
+mod zeroconf;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -35,6 +36,7 @@ pub use binary::{Build, fetch, installed};
 pub use daemon::stopped;
 pub use pair::{Trouble, pair};
 pub(crate) use player::{Engine, start};
+pub use zeroconf::Signer;
 
 /// Where the listener makes an API key, which only a Premium account can.
 pub const DASHBOARD: &str = "https://developer.spotify.com/dashboard/soloist";

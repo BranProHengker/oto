@@ -1059,7 +1059,7 @@ impl SettingsView {
             let is_new = self.lrc_studio.detected_title.as_deref() != Some(&title);
             if is_new {
                 self.lrc_studio.detected_title = Some(title.clone());
-                self.lrc_studio.detected_artist = Some(artist.clone());
+                self.lrc_studio.detected_artist = Some(artist.to_string());
                 self.lrc_studio.detected_local_path = local_path.clone();
 
                 // 1. If local path has an existing .lrc file, auto-load it!
@@ -1129,7 +1129,7 @@ impl SettingsView {
                 .map(PathBuf::from);
 
             self.lrc_studio.detected_title = Some(title.clone());
-            self.lrc_studio.detected_artist = Some(artist.clone());
+            self.lrc_studio.detected_artist = Some(artist.to_string());
             self.lrc_studio.detected_local_path = local_path.clone();
 
             // 1. Check if local file has .lrc

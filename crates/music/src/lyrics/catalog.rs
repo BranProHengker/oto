@@ -30,8 +30,8 @@ pub(crate) fn candidates(
             let id = track.id?;
             let candidate = LyricsQuery {
                 title: track.name,
-                artist: track.artists,
-                album: (!track.album.is_empty()).then_some(track.album),
+                artist: track.artists.to_string(),
+                album: (!track.album.is_empty()).then(|| track.album.to_string()),
                 duration: track.duration,
                 track: None,
             };

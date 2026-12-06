@@ -126,8 +126,8 @@ async fn measure(track: &Track, providers: &[Arc<dyn LyricsProvider>]) -> Row {
     let id = track.id.clone().unwrap_or_default();
     let query = LyricsQuery {
         title: track.name.clone(),
-        artist: track.artists.clone(),
-        album: (!track.album.is_empty()).then(|| track.album.clone()),
+        artist: track.artists.to_string(),
+        album: (!track.album.is_empty()).then(|| track.album.to_string()),
         duration: track.duration,
         track: Some(TrackKey {
             provider: "spotify",
@@ -175,7 +175,7 @@ async fn measure(track: &Track, providers: &[Arc<dyn LyricsProvider>]) -> Row {
 
     Row {
         title: track.name.clone(),
-        artist: track.artists.clone(),
+        artist: track.artists.to_string(),
         winner: ranked.first().map(|hit| hit.source),
         won: ranked.first().map(|hit| hit.lyrics.clone()),
         raw: raw.first().map(|hit| hit.lyrics.clone()),

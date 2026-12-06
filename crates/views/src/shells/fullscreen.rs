@@ -5,10 +5,10 @@ use std::time::{Duration, Instant};
 use gpui::accesskit::Role;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, AnyView, App, Bounds, ClickEvent, Context, Entity, FocusHandle, FontWeight,
-    KeyDownEvent, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, Point, Render, ScrollWheelEvent, SharedString, SpringConfig, SpringState, Stateful,
-    Task, TextShadow,
+    AnyElement, AnyView, App, Bounds, ClickEvent, Context, Corners, Entity, FocusHandle,
+    FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Point, Render, ScrollEvent, SharedString, SpringConfig, SpringState,
+    Stateful, Task, TextShadow,
 };
 use gpui::{Div, Window, anchored, canvas, deferred, div, phi, point, px, rems};
 use i18n::t;
@@ -16,7 +16,9 @@ use input::{
     ToggleFullscreen, ToggleLyrics, ToggleQueue, ToggleWindowFullscreen, WORKSPACE_CONTEXT,
 };
 use router::{Destination, navigate};
-use state::{AppSettings, Cover, FullscreenControlsAutohide, Playback, Queue, SideTab, Sonora};
+use state::{
+    AppSettings, Cover, FullscreenControlsAutohide, Playback, PlaybackState, Queue, SideTab, Sonora,
+};
 use ui::{
     ActiveTheme as _, Artwork, Badge, Button, Flight, Motion, Motioned as _, Popup, Room,
     Scrollbar, Scrubber, ScrubberState, Springs, Sprung, TabBar, Text, Visualizer, Zoom, clock,
@@ -231,7 +233,11 @@ impl FullscreenView {
             false => SideTab::Queue,
         });
         let aside = cx.new(|cx| Aside::new(queue.clone(), playback.clone(), shown, cx));
-        aside.update(cx, |aside, _| aside.strip());
+        // The player opens hidden, and its panel with it.
+        aside.update(cx, |aside, cx| {
+            aside.strip();
+            aside.set_shown(false, cx);
+        });
         let me = cx.entity_id();
         let playlist_scrollbar = cx.new(|_| Scrollbar::inset().watching(me));
 
@@ -305,7 +311,16 @@ impl FullscreenView {
             }
             false => self.rest = None,
         }
+        self.sync_aside(cx);
         cx.notify();
+    }
+
+    /// Tells the panel whether it is drawn, which it is while the player is on show with a panel
+    /// open or one fading out, so a hidden one stops redrawing as the song moves on.
+    fn sync_aside(&self, cx: &mut Context<Self>) {
+        let shown = self.on_show && (self.panel.is_some() || self.leaving.is_some());
+        self.aside
+            .update(cx, |aside, cx| aside.set_shown(shown, cx));
     }
 
     /// Selects the fullscreen panel and restarts the controls' idle timer.
@@ -328,6 +343,7 @@ impl FullscreenView {
         if let Some(tab) = panel {
             self.aside.update(cx, |aside, cx| aside.show(tab, cx));
         }
+        self.sync_aside(cx);
     }
 
     /// Flips the fullscreen panel to `tab` from a key press. The cover comes back when `tab`
@@ -825,7 +841,7 @@ impl FullscreenView {
                                 }),
                             )
                             .when(shadowed, |this| this.text_shadow(shadow))
-                            .child(title),
+                            .child(ui::ClippedText::new("text", title)),
                     )
                     .child(div().flex().flex_1().child(trailing(track, cx))),
             )
@@ -834,7 +850,7 @@ impl FullscreenView {
                     div().flex().w_full().min_w_0().justify_center().child(
                         shared::cells::artist_links(
                             "fullscreen-artists",
-                            track.artist_refs.clone(),
+                            &track.artist_refs,
                             track.artists.clone(),
                             shared::quiet(&theme),
                         )
@@ -1529,6 +1545,7 @@ impl Render for FullscreenView {
         if leaving.is_none_or(|left| left <= 0.) {
             self.leaving = None;
         }
+        self.sync_aside(cx);
         let leaving = leaving.filter(|left| *left > 0.);
         let hide = match self.settings.read(cx).fullscreen_controls_autohide() {
             FullscreenControlsAutohide::Automatic => idle,
@@ -1648,8 +1665,15 @@ impl Render for FullscreenView {
             .then(|| self.playback.read(cx).spectrum(cx))
             .flatten()
         {
-            Some(spectrum) => self.visualizer.show(cx.entity_id(), spectrum, window),
-            None => self.visualizer.hide(),
+            Some(spectrum) => {
+                let playing = matches!(
+                    self.playback.read(cx).state(),
+                    PlaybackState::Playing | PlaybackState::Loading
+                );
+                self.visualizer
+                    .show(cx.entity_id(), spectrum, playing, window)
+            }
+            None => self.visualizer.hide(cx.entity_id(), window),
         }
         // The spectrum fades in and out, and the band over it with it, so both are drawn for
         // as long as any of the spectrum shows rather than for as long as it is wanted.
@@ -1719,7 +1743,7 @@ impl Render for FullscreenView {
                         band,
                         VEIL_BLUR,
                         theme.background,
-                        corner,
+                        corner.map_or_else(Corners::default, Corners::all),
                         window,
                     ))
                     .into_any_element(),
@@ -1787,7 +1811,7 @@ impl Render for FullscreenView {
                 },
             ))
             // A trackpad reports fingers that only touch it as a scroll that moves nothing.
-            .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, window, cx| {
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
                 if event.delta.pixel_delta(window.line_height()) != Point::default() {
                     if !this.awake {
                         cx.show_cursor();

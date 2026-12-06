@@ -19,12 +19,16 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use ytmusic::YtMusic;
 
+use crate::features::{
+    CollectionRadio, Downloads, Keeps, PlaylistArrival, PlaylistCovers, PlaylistVisibility,
+    Qualities, Radio, SkipSegments, SongArrival,
+};
 use crate::youtube::playback::Factory;
 
 use crate::{
-    AccountChoices, AccountKind, Arrival, Capabilities, InputSource, MusicProvider,
-    PlaybackFactory, PromptSink, ProviderSession, RadioSeed, Shape, SignIn, SignInPrompt,
-    UserProfile, WebSignIn, credentials,
+    AccountChoices, AccountKind, Arrival, Features, InputSource, MusicProvider, PlaybackFactory,
+    PromptSink, ProviderSession, RadioSeed, Shape, SignIn, SignInPrompt, UserProfile, WebSignIn,
+    credentials,
 };
 pub use client::YouTubeClient;
 pub use lyrics::YouTubeLyrics;
@@ -97,6 +101,12 @@ pub struct YouTubeProvider {
 }
 
 impl YouTubeProvider {
+    /// A smaller copy of a YouTube Music cover that still covers `edge` physical pixels, for the
+    /// artwork cache. `None` for a url Google's image server did not hand out.
+    pub fn thumbnail_at(cover: &str, edge: u32) -> Option<String> {
+        wire::thumbnail_at(cover, edge)
+    }
+
     pub fn new() -> Self {
         let account = credentials::dir("youtube");
         let cache = credentials::root().join("youtube");
@@ -150,45 +160,35 @@ impl YouTubeProvider {
     fn authenticated_session(&self, api: Arc<YtMusic>, profile: UserProfile) -> ProviderSession {
         let since = self.rotated_at().unwrap_or_else(SystemTime::now);
         keep_fresh(Arc::downgrade(&api), since);
-        let client = YouTubeClient::new(api.clone()).owned_by(profile.display_name.clone());
+        let client =
+            Arc::new(YouTubeClient::new(api.clone()).owned_by(profile.display_name.clone()));
         ProviderSession {
             profile,
-            api: Arc::new(client),
             playback: Arc::new(Factory::new(api)),
             shape: Shape::Saved,
             authenticated: true,
-            // Liked music carries no dates, but it lists the latest like first. Your own
-            // playlists carry none either, and add a song at the bottom unless set otherwise.
-            capabilities: Capabilities {
-                playcounts: false,
-                playlist_covers: true,
-                collection_radio: RADIO_SEEDS,
-                qualities: playback::QUALITIES,
-                song_arrival: Some(Arrival::NewestFirst),
-                playlist_arrival: Some(Arrival::OldestFirst),
-                ..Capabilities::ALL
-            },
+            // Your own playlists carry no dates, and add a song at the bottom unless set
+            // otherwise.
+            features: features(&client)
+                .with::<dyn PlaylistCovers>(client.clone())
+                .fact(PlaylistArrival(Arrival::OldestFirst)),
+            api: client,
         }
     }
 
     fn guest_session(&self, api: Arc<YtMusic>) -> ProviderSession {
+        let client = Arc::new(YouTubeClient::new(api.clone()));
         ProviderSession {
             profile: UserProfile {
                 id: GUEST_ID.to_string(),
                 display_name: "YouTube Music".to_string(),
                 avatar: None,
             },
-            api: Arc::new(YouTubeClient::new(api.clone())),
+            features: features(&client),
+            api: client,
             playback: Arc::new(Factory::new(api)),
             shape: Shape::Saved,
             authenticated: false,
-            capabilities: Capabilities {
-                playcounts: false,
-                collection_radio: RADIO_SEEDS,
-                qualities: playback::QUALITIES,
-                song_arrival: Some(Arrival::NewestFirst),
-                ..Capabilities::ALL
-            },
         }
     }
 
@@ -328,6 +328,20 @@ impl Default for YouTubeProvider {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// What a YouTube session offers whether or not it is signed in. Liked music carries no dates,
+/// but it lists the latest like first.
+fn features(client: &Arc<YouTubeClient>) -> Features {
+    Features::default()
+        .with::<dyn Radio>(client.clone())
+        .with::<dyn CollectionRadio>(client.clone())
+        .with::<dyn PlaylistVisibility>(client.clone())
+        .with::<dyn SkipSegments>(client.clone())
+        .fact(Keeps)
+        .fact(Downloads)
+        .fact(Qualities(playback::QUALITIES))
+        .fact(SongArrival(Arrival::NewestFirst))
 }
 
 #[async_trait]

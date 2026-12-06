@@ -12,8 +12,8 @@ use music::{AccountChoices, SignIn, SignInPrompt};
 use router::{Destination, SettingsPage, navigate};
 use state::{Failure, Outcome, Scan, SessionState, Sonora, Toast, Toasts};
 use ui::{
-    ActiveTheme as _, Avatar, Button, HoverFade, Initials, LEADING, Modal, Radio, Room, Skeleton,
-    Text, Theme, mix,
+    ActiveTheme as _, Avatar, Button, ClippedText, HoverFade, Initials, LEADING, Modal, Radio,
+    Room, Skeleton, Text, Theme, mix,
 };
 
 use super::rows::{dashed, drill};
@@ -349,7 +349,7 @@ impl SettingsView {
                             .truncate()
                             .line_height(relative(LEADING))
                             .text_size(theme.text(Text::Body))
-                            .child(name),
+                            .child(ClippedText::new("name", name)),
                     )
                     .children(detail.map(|detail| {
                         div()
@@ -357,7 +357,7 @@ impl SettingsView {
                             .line_height(relative(LEADING))
                             .text_size(theme.text(Text::Small))
                             .text_color(theme.muted_foreground)
-                            .child(detail)
+                            .child(ClippedText::new("detail", detail))
                     })),
             )
             .child(Radio::new("library-mark", selected).silent())
@@ -598,7 +598,7 @@ impl SettingsView {
                         div()
                             .min_w_0()
                             .truncate()
-                            .child(SharedString::from(path.clone())),
+                            .child(ClippedText::new("path", path.clone())),
                     )
                     .child(
                         Button::new(SharedString::from(format!("open-local-folder-{path}")))
@@ -770,7 +770,10 @@ impl SettingsView {
             cancel,
             error,
         } = account;
+        // the account in use whose plan streams nothing says so in red
+        let unplayable = active && self.playback.read(cx).plan_refused();
         let status = match (active, stored) {
+            (true, _) if unplayable => Some(t!("settings-provider-plan-refused")),
             (true, _) => Some(t!("settings-provider-current")),
             (false, true) => Some(t!("settings-provider-signed-in")),
             (false, false) => None,
@@ -803,7 +806,7 @@ impl SettingsView {
             stored,
             name: name.into(),
             status,
-            alert: false,
+            alert: unplayable,
             offer,
             press: press.filter(|_| !pending),
             error,
@@ -1469,7 +1472,7 @@ impl RenderOnce for ProviderCard {
                                             hover,
                                         ))
                                     })
-                                    .child(name),
+                                    .child(ClippedText::new("name", name)),
                             )
                             .children(status.map(|status| {
                                 div()
@@ -1481,7 +1484,7 @@ impl RenderOnce for ProviderCard {
                                         (false, true) => brand,
                                         (false, false) => theme.muted_foreground,
                                     })
-                                    .child(status)
+                                    .child(ClippedText::new("status", status))
                             })),
                     )
                     .child(div().flex().flex_none().items_center().child(trailing)),
@@ -1538,6 +1541,9 @@ pub(super) fn account_error(error: &Failure, cx: &App) -> impl IntoElement {
                 .line_height(relative(LEADING))
                 .text_size(theme.text(Text::Small))
                 .text_color(theme.muted_foreground)
-                .child(crate::shared::trouble::short(error)),
+                .child(ClippedText::new(
+                    "error",
+                    crate::shared::trouble::short(error),
+                )),
         )
 }

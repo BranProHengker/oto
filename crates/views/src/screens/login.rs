@@ -13,7 +13,8 @@ use music::{AccountChoices, SignIn, SignInPrompt};
 use state::{ProviderInfo, Session, SessionState, Sonora, Usage};
 use ui::ActiveTheme as _;
 use ui::{
-    Button, Checkbox, Input, LEADING, Lattice, Modal, Scrollbar, Scroller, Separator, Text, mix,
+    Button, Checkbox, Hint, Input, LEADING, Lattice, Modal, Scrollbar, Scroller, Separator, Text,
+    mix,
 };
 
 /// How wide the sign-in card stands.
@@ -339,11 +340,14 @@ impl LoginView {
                 true => t!("common-cancel"),
                 false => t!("settings-provider-sign-in"),
             };
+            let hint = crate::shared::provider_hint(slug)
+                .map(|words| Hint::new(SharedString::from(format!("login-hint-{slug}")), words));
             Button::new(SharedString::from(format!("login-{slug}")))
                 .ghost()
                 .group(group)
                 .leading(mark)
                 .label(info.name)
+                .when_some(hint, |this, hint| this.beside(hint))
                 .detail(detail)
                 .trailing("icons/chevron-right.svg")
                 .h(theme.metrics.list_row)

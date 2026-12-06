@@ -11,8 +11,8 @@ use gpui::accesskit::Role;
 use gpui::prelude::*;
 use gpui::{
     App, Context, DispatchPhase, FocusHandle, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Point, Rems, Render, ScrollWheelEvent, SharedString, Size, WeakEntity,
-    Window, anchored, canvas, deferred, div, point, px, rems, size,
+    MouseUpEvent, Pixels, Point, Rems, Render, ScrollEvent, SharedString, Size, WeakEntity, Window,
+    anchored, canvas, deferred, div, point, px, rems, size,
 };
 use input::{COVER_VIEWER_CONTEXT, ToggleFullscreen, ZoomIn, ZoomOut, ZoomReset};
 use ui::{
@@ -51,6 +51,9 @@ const PAN_REST: f32 = 0.05;
 /// The padding and the border of the pill that holds the controls.
 const CONTROLS_PAD: Rems = rems(0.25);
 const CONTROLS_BORDER: Pixels = px(1.);
+/// The deferred layer the viewer draws on, above the sidebars' resize grips on layer 0 so they
+/// cannot be grabbed through the backdrop.
+const LAYER: usize = 1;
 
 /// A drag in progress: where the pointer grabbed the artwork and where the artwork was.
 #[derive(Clone, Copy)]
@@ -349,7 +352,7 @@ impl CoverViewer {
     }
 
     /// Turns wheel travel over the stage into zoom steps about the pointer.
-    fn wheel(&mut self, event: &ScrollWheelEvent, window: &Window, cx: &mut Context<Self>) {
+    fn wheel(&mut self, event: &ScrollEvent, window: &Window, cx: &mut Context<Self>) {
         let Some(open) = self.open.as_mut().filter(|open| !open.closing) else {
             return;
         };
@@ -414,7 +417,7 @@ impl CoverViewer {
                     }
                 });
                 let wheeled = viewer;
-                window.on_mouse_event(move |event: &ScrollWheelEvent, phase, window, cx| {
+                window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
                     if phase == DispatchPhase::Capture {
                         cx.stop_propagation();
                         wheeled
@@ -503,6 +506,9 @@ impl Render for CoverViewer {
                 .follow(f32::from(open.pan.y), Springs::RESIZE, PAN_REST, window, cx)),
         );
         let side = stage.fit * drawn;
+        // Keep the larger decode while the spring zooms out. Round up to the next doubling
+        // so the cache can reuse it across frames.
+        let sample = stage.fit * sampled_zoom(drawn.max(zoom));
         let origin = stage.center + pan - point(side / 2., side / 2.);
         let page = match open.round {
             true => theme.metrics.cover / 2.,
@@ -520,14 +526,14 @@ impl Render for CoverViewer {
         let full = open.full.clone();
         let large_in = fade_in(
             &mut open.large_at,
-            Artwork::decoded(&large, side, window, cx),
+            Artwork::decoded(&large, sample, window, cx),
             window,
             cx,
         );
         let full_in = full.as_ref().map_or(0., |full| {
             fade_in(
                 &mut open.full_at,
-                Artwork::decoded(full, side, window, cx),
+                Artwork::decoded(full, sample, window, cx),
                 window,
                 cx,
             )
@@ -536,6 +542,7 @@ impl Render for CoverViewer {
             div().absolute().top_0().left_0().opacity(opacity).child(
                 Artwork::new(Some(url))
                     .size(side)
+                    .sampled_at(sample)
                     .contain()
                     .corner_radius(radius)
                     .overlay(),
@@ -702,7 +709,9 @@ impl Render for CoverViewer {
             }))
             // The fullscreen player would open under the viewer, so its key does nothing here.
             .on_action(|_: &ToggleFullscreen, _, cx| cx.stop_propagation())
-            .child(deferred(anchored().position(Point::default()).child(frame)))
+            .child(
+                deferred(anchored().position(Point::default()).child(frame)).with_priority(LAYER),
+            )
             .into_any_element()
     }
 }
@@ -718,6 +727,15 @@ fn veil<E: Styled + FluentBuilder>(element: E, background: Hsla, shown: f32, cx:
         .when(blur > BLUR_LEAST && ui::blurring(cx), |this| {
             this.backdrop_blur(px(blur))
         })
+}
+
+/// The zoom the sharper copies decode for at `zoom`: the next doubling of the fit at or above it,
+/// so a zoom decodes the cover at most once per doubling and never past `MAX_ZOOM`.
+fn sampled_zoom(zoom: f32) -> f32 {
+    (zoom.max(1.).log2() - ZOOM_REST)
+        .ceil()
+        .exp2()
+        .min(MAX_ZOOM)
 }
 
 /// How far a sharper copy of the cover has faded in: nothing until `ready` first holds, then

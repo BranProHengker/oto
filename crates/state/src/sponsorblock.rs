@@ -2,10 +2,13 @@ use std::time::Duration;
 
 use gpui::{App, Context, Entity, Task};
 use moka::sync::Cache;
-use music::{SkipSegment, SponsorBlock as Client};
+use music::SkipSegment;
+use music::features::SkipSegments;
 
 use crate::playback::PlaybackEvent;
-use crate::{AppSettings, Io, Network, Playback, PlaybackState, Session, SessionEvent, join};
+use crate::{
+    AppSettings, Io, Network, Playback, PlaybackState, Session, SessionEvent, Shelf, join,
+};
 
 const CACHE_CAPACITY: u64 = 32;
 const CACHE_TTL: Duration = Duration::from_secs(15 * 60);
@@ -17,7 +20,6 @@ pub struct SponsorBlock {
     playback: Entity<Playback>,
     session: Entity<Session>,
     settings: Entity<AppSettings>,
-    client: Client,
     video: Option<String>,
     segments: Vec<SkipSegment>,
     cache: Cache<String, Vec<SkipSegment>>,
@@ -73,7 +75,6 @@ impl SponsorBlock {
             playback,
             session,
             settings,
-            client: Client::default(),
             video: None,
             segments: Vec::new(),
             cache: Cache::builder()
@@ -94,6 +95,18 @@ impl SponsorBlock {
         self.skipped = None;
     }
 
+    /// Whether the provider holding `id` knows sections to skip in its tracks.
+    fn skips(&self, id: &str, cx: &App) -> bool {
+        let shelf = match music::is_local_id(id) {
+            true => Shelf::Local,
+            false => Shelf::Streaming,
+        };
+        self.session
+            .read(cx)
+            .features_of(shelf)
+            .has::<dyn SkipSegments>()
+    }
+
     /// The current track's length while its sections apply to it, the one gate shared by the
     /// seek bar and the previous button.
     fn applied(&self, cx: &App) -> Option<Duration> {
@@ -105,11 +118,7 @@ impl SponsorBlock {
             && !Network::lost(cx)
             && playback.steered(cx).is_none()
             && track.id.as_deref() == self.video.as_deref()
-            && track
-                .id
-                .as_deref()
-                .and_then(|id| self.session.read(cx).slug_for(id))
-                == Some("youtube"))
+            && track.id.as_deref().is_some_and(|id| self.skips(id, cx)))
         .then_some(duration)
     }
 
@@ -144,23 +153,27 @@ impl SponsorBlock {
     fn follow(&mut self, cx: &mut Context<Self>) {
         let video = self.playback.read(cx).track().and_then(|track| {
             let id = track.id.as_deref()?;
-            (self.settings.read(cx).sponsorblock()
-                && !Network::lost(cx)
-                && self.session.read(cx).slug_for(id) == Some("youtube"))
-            .then(|| id.to_owned())
+            (self.settings.read(cx).sponsorblock() && !Network::lost(cx) && self.skips(id, cx))
+                .then(|| id.to_owned())
         });
         if video != self.video {
             self.clear();
             self.video = video;
             cx.notify();
-            if let Some(video) = self.video.clone() {
+            let skips = self
+                .session
+                .read(cx)
+                .features_of(Shelf::Streaming)
+                .get::<dyn SkipSegments>();
+            if let Some(video) = self.video.clone()
+                && let Some(skips) = skips
+            {
                 if let Some(segments) = self.cache.get(&video) {
                     self.segments = segments;
                     self.mark_lead_in(cx);
                     self.skip(cx);
                     return;
                 }
-                let client = self.client.clone();
                 let io = Io::global(cx);
                 let (cancel, cancelled) = tokio::sync::oneshot::channel::<()>();
                 self.cancel = Some(cancel);
@@ -168,7 +181,7 @@ impl SponsorBlock {
                     let requested = video.clone();
                     let found = join(io.spawn(async move {
                         tokio::select! {
-                            found = client.segments(&requested) => found,
+                            found = skips.skip_segments(&requested) => found,
                             _ = cancelled => Ok(Vec::new()),
                         }
                     }))

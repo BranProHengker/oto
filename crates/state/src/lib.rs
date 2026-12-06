@@ -1,4 +1,5 @@
 mod artist;
+mod autostart;
 mod catalog;
 mod control;
 mod cover;
@@ -24,6 +25,7 @@ mod outputs;
 mod overload;
 mod pins;
 mod playback;
+mod portraits;
 mod potoken;
 mod profile;
 mod queue;
@@ -52,6 +54,7 @@ mod wake;
 mod window_shape;
 
 pub use artist::{ArtistDetail, ArtistDetailEvent};
+pub use autostart::Autostart;
 pub use control::Control;
 pub use cover::Cover;
 pub use detail::{Collection, Detail, DetailEvent, Header, Reorder};
@@ -82,6 +85,7 @@ pub use pins::{PinSort, Pins, station_pin};
 pub use playback::{
     Origin, Playback, PlaybackState, PositionTick, Sleep, Unreachable, VOLUME_STEP, Whence,
 };
+pub use portraits::Portraits;
 pub use profile::Profile;
 pub use queue::{
     Queue, QueueKind, QueuePlacement, QueuePosition, QueueSections, QueueSlot, QueueView, Resume,
@@ -98,10 +102,10 @@ pub use scrobble::{ScrobbleRow, ScrobbleState, Scrobbling};
 pub use search::{AlbumHit, ArtistHit, Hit, Kind, PlaylistHit, Search};
 pub use session::{Failure, ProviderInfo, Session, SessionEvent, SessionState};
 pub use settings::{
-    AppSettings, CodeAnimation, ConnectName, DiscordName, FilterValue, FullscreenControlsAutohide,
-    LYRICS_SOURCES, LyricsPreset, PageWidth, PlayerBarLayout, Reloaded, RomanizationScripts,
-    RomanizationStyle, SYSTEM_FONT, SideTab, ThemeFamily, ThemeOffer, ThemeVariant,
-    VisualizerScreens, equalizer_profile_label, remember_window, window_placement,
+    AppSettings, CodeAnimation, ConnectName, DiscordBadge, DiscordName, FilterValue,
+    FullscreenControlsAutohide, LYRICS_SOURCES, LyricsPreset, PageWidth, PlayerBarLayout, Reloaded,
+    RomanizationScripts, RomanizationStyle, SYSTEM_FONT, SideTab, ThemeFamily, ThemeOffer,
+    ThemeVariant, VisualizerScreens, equalizer_profile_label, remember_window, window_placement,
 };
 pub use signal::{Change, Equalizing, FLOAT_BITS, Following, Signal, SignalPath};
 pub use soloist::{Soloist, SoloistProblem, SoloistState, SoloistStep, SoloistSwitched};
@@ -127,8 +131,13 @@ use music::{LyricsProvider, MusicProvider};
 use tokio::runtime::Runtime;
 use tokio::task::JoinHandle;
 
+/// The shared runtime for network and blocking work in state.
 #[derive(Clone)]
-pub struct Io(Arc<Runtime>);
+pub struct Io {
+    runtime: Arc<Runtime>,
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    heap_trim: tokio::sync::watch::Sender<()>,
+}
 
 impl Global for Io {}
 
@@ -143,6 +152,9 @@ const BLOCKING: usize = 8;
 /// How long an idle blocking thread lingers before it exits. A burst of cover reads should not
 /// leave its threads parked for the default ten seconds.
 const LINGER: Duration = Duration::from_secs(2);
+/// How long library work can go quiet before its freed pages are returned to the kernel.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+const TRIM_QUIET: Duration = Duration::from_secs(2);
 
 impl Io {
     pub fn new() -> Result<Self> {
@@ -154,7 +166,17 @@ impl Io {
             .enable_all()
             .build()?;
 
-        Ok(Self(Arc::new(runtime)))
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        let heap_trim = {
+            let (requests, receiver) = tokio::sync::watch::channel(());
+            drop(runtime.spawn(trim_when_quiet(receiver)));
+            requests
+        };
+        Ok(Self {
+            runtime: Arc::new(runtime),
+            #[cfg(all(target_os = "linux", target_env = "gnu"))]
+            heap_trim,
+        })
     }
 
     pub fn global(cx: &App) -> Self {
@@ -162,7 +184,7 @@ impl Io {
     }
 
     pub fn handle(&self) -> tokio::runtime::Handle {
-        self.0.handle().clone()
+        self.runtime.handle().clone()
     }
 
     pub fn spawn<F>(&self, future: F) -> JoinHandle<F::Output>
@@ -170,7 +192,7 @@ impl Io {
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        self.0.spawn(future)
+        self.runtime.spawn(future)
     }
 
     /// Loads on tokio and applies the result on the entity's thread. The caller retains the task.
@@ -192,7 +214,13 @@ impl Io {
         F: FnOnce() -> R + Send + 'static,
         R: Send + 'static,
     {
-        self.0.spawn_blocking(func)
+        self.runtime.spawn_blocking(func)
+    }
+
+    /// Schedules a single glibc heap trim when requests from library work stop arriving.
+    pub(crate) fn trim_heap_after_burst(&self) {
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        self.heap_trim.send_replace(());
     }
 }
 
@@ -200,9 +228,23 @@ pub(crate) async fn join<T>(handle: JoinHandle<Result<T>>) -> Result<T> {
     handle.await?
 }
 
-/// Hands the free pages of the malloc heap back to the kernel after a burst of short-lived
-/// allocations. The app runs on one malloc arena, which otherwise keeps what a burst freed resident.
-/// It locks the heap while it walks it, so call it off the main thread and only once a burst is over.
+/// Runs one glibc heap trim once `requests` has seen no new trim ask for `TRIM_QUIET`.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+async fn trim_when_quiet(mut requests: tokio::sync::watch::Receiver<()>) {
+    while requests.changed().await.is_ok() {
+        loop {
+            match tokio::time::timeout(TRIM_QUIET, requests.changed()).await {
+                Ok(Ok(())) => continue,
+                Ok(Err(_)) => return,
+                Err(_) => break,
+            }
+        }
+        tokio::task::spawn_blocking(trim_heap).await.ok();
+    }
+}
+
+/// Returns free glibc heap pages to the kernel. Call it off the main thread, since it locks the
+/// heap while it walks it.
 pub(crate) fn trim_heap() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     unsafe {
@@ -254,6 +296,7 @@ pub struct Sonora {
     pub outputs: Entity<Outputs>,
     pub pins: Entity<Pins>,
     pub playback: Entity<Playback>,
+    pub portraits: Entity<Portraits>,
     pub sponsorblock: Entity<SponsorBlock>,
     /// The window that mints YouTube's proof-of-origin token. Nothing reads it; it is held so
     /// that it keeps ticking.
@@ -271,6 +314,7 @@ pub struct Sonora {
     pub updates: Entity<Updates>,
     pub usage: Entity<Usage>,
     pub wake: Entity<Wake>,
+    pub autostart: Entity<Autostart>,
 }
 
 impl Global for Sonora {}
@@ -402,6 +446,7 @@ pub fn init(
         .detach();
     });
     let cover = cx.new(|cx| Cover::new(session.clone(), playback.clone(), io.clone(), cx));
+    let portraits = cx.new(|cx| Portraits::new(session.clone(), io.clone(), cx));
     let drm = cx.new(|cx| Drm::new(session.clone(), io.clone(), cx));
     let soloist = cx.new(|cx| Soloist::new(session.clone(), io.clone(), cx));
     let updates = cx.new(|cx| Updates::new(settings.clone(), io.clone(), cx));
@@ -421,6 +466,7 @@ pub fn init(
     let potoken = potoken::attach(cx);
     let signal = cx.new(|cx| Signal::new(playback.clone(), outputs.clone(), equalizer.clone(), cx));
     let wake = cx.new(|cx| Wake::new(settings.clone(), playback.clone(), io.clone(), cx));
+    let autostart = cx.new(|cx| Autostart::new(settings.clone(), io.clone(), cx));
     let devices = cx.new(|cx| {
         Devices::new(
             playback.clone(),
@@ -460,8 +506,8 @@ pub fn init(
         settings.clone(),
         session.clone(),
         cover.clone(),
+        portraits.clone(),
         devices.clone(),
-        io,
         cx,
     );
 
@@ -484,6 +530,7 @@ pub fn init(
         outputs,
         pins,
         playback,
+        portraits,
         potoken,
         queue,
         radio_stations,
@@ -496,5 +543,6 @@ pub fn init(
         updates,
         usage,
         wake,
+        autostart,
     });
 }

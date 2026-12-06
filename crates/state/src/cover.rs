@@ -6,6 +6,10 @@ use music::{CoverSize, MusicApi};
 
 use crate::{Io, Playback, Session, SessionEvent, join};
 
+/// How many albums' artwork is remembered. Past this an album's art is only loaded again when
+/// one of its tracks plays.
+const KEPT_ALBUMS: usize = 256;
+
 /// The artwork of one album: the large cover, and the full-resolution one when the provider
 /// serves something bigger.
 #[derive(Clone)]
@@ -20,8 +24,8 @@ struct Art {
 pub struct Cover {
     session: Entity<Session>,
     playback: Entity<Playback>,
-    album: Option<String>,
-    thumbnail: Option<String>,
+    album: Option<Arc<str>>,
+    thumbnail: Option<Arc<str>>,
     large: Option<String>,
     full: Option<String>,
     cache: HashMap<String, Art>,
@@ -109,7 +113,7 @@ impl Cover {
             self.album = album.clone();
         }
 
-        let cached = album.as_ref().and_then(|id| self.cache.get(id)).cloned();
+        let cached = album.as_deref().and_then(|id| self.cache.get(id)).cloned();
         self.large = large.or_else(|| cached.as_ref().map(|art| art.large.clone()));
         self.full = full.or_else(|| cached.and_then(|art| art.full));
         cx.notify();
@@ -120,7 +124,7 @@ impl Cover {
         if self.large.is_some() || self.task.is_some() {
             return;
         }
-        self.load(id, cx);
+        self.load(id.to_string(), cx);
     }
 
     fn load(&mut self, id: String, cx: &mut Context<Self>) {
@@ -147,6 +151,12 @@ impl Cover {
                         let Some(art) = art else {
                             return;
                         };
+                        if this.cache.len() >= KEPT_ALBUMS && !this.cache.contains_key(&id) {
+                            let evicted = this.cache.keys().next().cloned();
+                            if let Some(evicted) = evicted {
+                                this.cache.remove(&evicted);
+                            }
+                        }
                         this.cache.insert(id.clone(), art.clone());
                         if this.album.as_deref() == Some(id.as_str()) && this.large.is_none() {
                             this.large = Some(art.large);

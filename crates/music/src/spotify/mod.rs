@@ -26,10 +26,14 @@ use std::sync::Arc;
 use anyhow::Result;
 use async_trait::async_trait;
 
+use crate::features::{
+    CollectionRadio, DownloadGap, Downloads, Keeps, NewReleases, Pins, Playcounts, PlaylistCovers,
+    PlaylistOrder, PlaylistVisibility, Qualities, Radio,
+};
 use crate::spotify::playback::Factory;
 use crate::{
-    Capabilities, MusicApi as _, MusicProvider, PlaybackFactory, ProviderSession, RadioSeed, Shape,
-    SignInFailure, SignInProblem,
+    Features, MusicApi as _, MusicProvider, PlaybackFactory, ProviderSession, Shape, SignInFailure,
+    SignInProblem,
 };
 
 pub use auth::AuthConfig;
@@ -41,6 +45,13 @@ pub struct SpotifyProvider {
 }
 
 impl SpotifyProvider {
+    /// A smaller copy of a Spotify cover, portrait or playlist picture that still covers `edge`
+    /// physical pixels, for the artwork cache. `None` for a url Spotify's image server did not
+    /// hand out.
+    pub fn thumbnail_at(cover: &str, edge: u32) -> Option<String> {
+        wire::thumbnail_at(cover, edge)
+    }
+
     pub fn new(config: AuthConfig) -> Self {
         Self { config }
     }
@@ -60,24 +71,29 @@ impl SpotifyProvider {
     }
 
     async fn session(&self, client: LibrespotClient) -> Result<ProviderSession> {
+        let client = Arc::new(client);
         let profile = client.profile().await?;
         let playback = Arc::new(Factory::new(client.session().clone()));
+        let features = Features::default()
+            .with::<dyn Radio>(client.clone())
+            .with::<dyn CollectionRadio>(client.clone())
+            .with::<dyn NewReleases>(client.clone())
+            .with::<dyn Pins>(client.clone())
+            .with::<dyn PlaylistCovers>(client.clone())
+            .with::<dyn PlaylistOrder>(client.clone())
+            .with::<dyn PlaylistVisibility>(client.clone())
+            .fact(Playcounts)
+            .fact(Keeps)
+            .fact(Downloads)
+            .fact(DownloadGap(playback::DOWNLOAD_GAP))
+            .fact(Qualities(playback::QUALITIES));
         Ok(ProviderSession {
             profile,
-            api: Arc::new(client),
+            api: client,
             playback,
             shape: Shape::Saved,
             authenticated: true,
-            capabilities: Capabilities {
-                new_releases: true,
-                collection_radio: &[RadioSeed::Album, RadioSeed::Playlist, RadioSeed::Artist],
-                pins: true,
-                playlist_covers: true,
-                playlist_order: true,
-                download_gap: playback::DOWNLOAD_GAP,
-                qualities: playback::QUALITIES,
-                ..Capabilities::ALL
-            },
+            features,
         })
     }
 }

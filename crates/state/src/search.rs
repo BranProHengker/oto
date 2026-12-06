@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque, hash_map::Entry};
 use std::time::Duration;
 
 use anyhow::Result;
@@ -11,6 +11,8 @@ use tokio::task::AbortHandle;
 use crate::{Io, Library, Network, RadioStations, Session, SessionEvent, Shelf, Sonora, join};
 
 const DEBOUNCE: Duration = Duration::from_millis(250);
+/// How many artists' portraits are remembered between searches.
+const KEPT_PORTRAITS: usize = 512;
 const LIMIT: usize = 20;
 const EXACT: u32 = 100;
 const PREFIX: u32 = 80;
@@ -253,6 +255,38 @@ impl Drop for Abort {
     }
 }
 
+/// The portrait URLs and known misses for recent searches, in insertion order.
+#[derive(Default)]
+struct Portraits {
+    urls: HashMap<String, String>,
+    oldest_first: VecDeque<String>,
+}
+
+impl Portraits {
+    /// Updates a portrait in place or evicts the oldest entry to make room for a new one.
+    fn remember(&mut self, id: String, url: String) {
+        match self.urls.entry(id) {
+            Entry::Occupied(mut entry) => {
+                entry.insert(url);
+            }
+            Entry::Vacant(entry) => {
+                self.oldest_first.push_back(entry.key().clone());
+                entry.insert(url);
+                if self.oldest_first.len() > KEPT_PORTRAITS
+                    && let Some(oldest) = self.oldest_first.pop_front()
+                {
+                    self.urls.remove(&oldest);
+                }
+            }
+        }
+    }
+
+    fn clear(&mut self) {
+        self.urls.clear();
+        self.oldest_first.clear();
+    }
+}
+
 /// A search against the provider and the library, ranked into hits as the answers land. The
 /// search page holds two: one for the results of a submitted query and one that suggests hits
 /// while the query is typed.
@@ -264,7 +298,7 @@ pub struct Search {
     /// The resolved item kept ahead of ordinary matches for the same name.
     linked: Option<Hit>,
     catalog: Catalog,
-    portraits: HashMap<String, String>,
+    portraits: Portraits,
     hits: Vec<Hit>,
     loading: bool,
     error: Option<String>,
@@ -307,7 +341,7 @@ impl Search {
             matching: String::new(),
             linked: None,
             catalog: Catalog::default(),
-            portraits: HashMap::new(),
+            portraits: Portraits::default(),
             hits: Vec::new(),
             loading: false,
             error: None,
@@ -513,7 +547,7 @@ impl Search {
                 Hit::Artist(_) => None,
                 Hit::Song(_) | Hit::Album(_) | Hit::Playlist(_) | Hit::Station(_) => None,
             })
-            .filter(|id| !self.portraits.contains_key(id))
+            .filter(|id| !self.portraits.urls.contains_key(id))
             .collect();
 
         if wanted.is_empty() {
@@ -534,9 +568,13 @@ impl Search {
                     return;
                 };
                 for id in asked {
-                    this.portraits.entry(id).or_default();
+                    if !found.contains_key(&id) && !this.portraits.urls.contains_key(&id) {
+                        this.portraits.remember(id, String::new());
+                    }
                 }
-                this.portraits.extend(found);
+                for (id, url) in found {
+                    this.portraits.remember(id, url);
+                }
                 this.rank(cx);
             })
             .ok();
@@ -563,7 +601,7 @@ impl Search {
                 state.playlists(),
                 &stations,
                 &self.catalog,
-                &self.portraits,
+                &self.portraits.urls,
                 query,
             )
         };
@@ -711,8 +749,8 @@ fn songs(library: &[Track], catalog: &[Track], query: &Query, folded: &mut Folde
 
         let fields = [
             (TITLE, track.name.as_str()),
-            (ARTIST, track.artists.as_str()),
-            (ALBUM, track.album.as_str()),
+            (ARTIST, &*track.artists),
+            (ALBUM, &*track.album),
         ];
         let Some(score) = favored(fit(&fields, query, folded), rank).max(rank) else {
             continue;
@@ -733,11 +771,11 @@ fn songs(library: &[Track], catalog: &[Track], query: &Query, folded: &mut Folde
 
 /// An album as one of the lists `albums_of` draws from holds it, borrowed until it makes the cut.
 struct AlbumRow<'a> {
-    id: &'a String,
-    name: &'a String,
-    artists: &'a String,
+    id: &'a str,
+    name: &'a str,
+    artists: &'a str,
     artist_refs: &'a [ArtistRef],
-    cover: &'a Option<String>,
+    cover: Option<&'a str>,
     rank: Option<u32>,
     popularity: u32,
     year: i32,
@@ -746,11 +784,11 @@ struct AlbumRow<'a> {
 impl AlbumRow<'_> {
     fn hit(&self) -> Hit {
         Hit::Album(AlbumHit {
-            id: self.id.clone(),
-            name: self.name.clone(),
-            artists: self.artists.clone(),
+            id: self.id.to_owned(),
+            name: self.name.to_owned(),
+            artists: self.artists.to_owned(),
             artist_refs: self.artist_refs.to_vec(),
-            cover: self.cover.clone(),
+            cover: self.cover.map(str::to_owned),
             year: self.year,
         })
     }
@@ -768,7 +806,7 @@ fn albums_of(
         name: &album.name,
         artists: &album.artists,
         artist_refs: &album.artist_refs,
-        cover: &album.cover,
+        cover: album.cover.as_deref(),
         rank: None,
         popularity: 0,
         year: album.year,
@@ -783,18 +821,18 @@ fn albums_of(
             name: &album.name,
             artists: &album.artists,
             artist_refs: &album.artist_refs,
-            cover: &album.cover,
+            cover: album.cover.as_deref(),
             rank: Some(placed(at, total)),
             popularity: 0,
             year: album.year,
         });
     let derived = sources(library, &catalog.tracks).filter_map(|(track, rank)| {
         Some(AlbumRow {
-            id: track.album_id.as_ref()?,
+            id: track.album_id.as_deref()?,
             name: &track.album,
             artists: &track.artists,
             artist_refs: &track.artist_refs,
-            cover: &track.cover,
+            cover: track.cover.as_deref(),
             rank,
             popularity: track.popularity,
             year: 0,
@@ -805,10 +843,10 @@ fn albums_of(
     let mut seen: HashSet<&str> = HashSet::new();
     for row in saved.chain(found).chain(derived) {
         // an album already listed stays as it was first found, however this row fits
-        if !seen.is_empty() && seen.contains(row.id.as_str()) {
+        if !seen.is_empty() && seen.contains(row.id) {
             continue;
         }
-        let fields = [(TITLE, row.name.as_str()), (ARTIST, row.artists.as_str())];
+        let fields = [(TITLE, row.name), (ARTIST, row.artists)];
         let Some(score) = favored(fit(&fields, query, folded), row.rank).max(inherited(row.rank))
         else {
             continue;
@@ -1242,6 +1280,8 @@ fn named(value: &str, query: &Query, folded: &mut Folded) -> Option<u32> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
 
     fn rank(library: &[Track], albums: &[Album], catalog: &[Track], asked: &str) -> Vec<Hit> {
@@ -1258,7 +1298,7 @@ mod tests {
             id: Some(format!("{name}:{artists}")),
             name: name.to_owned(),
             playable: true,
-            artists: artists.to_owned(),
+            artists: artists.into(),
             artist_refs: artists
                 .split(", ")
                 .map(|name| ArtistRef {
@@ -1267,8 +1307,8 @@ mod tests {
                     channel: false,
                 })
                 .collect(),
-            album: album.to_owned(),
-            album_id: Some(album.to_owned()),
+            album: album.into(),
+            album_id: Some(album.into()),
             ..Default::default()
         }
     }
@@ -1381,7 +1421,7 @@ mod tests {
         let Some(Hit::Song(first)) = hits.first() else {
             panic!("expected a song first");
         };
-        assert_eq!(first.artists, "Peggy Lee");
+        assert_eq!(&*first.artists, "Peggy Lee");
     }
 
     #[test]
@@ -1396,9 +1436,9 @@ mod tests {
     #[test]
     fn artists_with_the_same_name_keep_separate_ids() {
         let mut first = track("One", "Echo", "First");
-        first.artist_refs[0].id = Some("artist-one".to_owned());
+        Arc::make_mut(&mut first.artist_refs)[0].id = Some("artist-one".to_owned());
         let mut second = track("Two", "Echo", "Second");
-        second.artist_refs[0].id = Some("artist-two".to_owned());
+        Arc::make_mut(&mut second.artist_refs)[0].id = Some("artist-two".to_owned());
 
         let hits = rank(&[], &[], &[first, second], "echo");
         let ids: Vec<_> = hits
@@ -1416,8 +1456,8 @@ mod tests {
     #[test]
     fn artist_pictures_come_from_portraits() {
         let mut portrait = track("One", "Echo", "First");
-        portrait.artist_refs[0].id = Some("artist-one".to_owned());
-        portrait.cover = Some("https://album-cover".to_owned());
+        Arc::make_mut(&mut portrait.artist_refs)[0].id = Some("artist-one".to_owned());
+        portrait.cover = Some("https://album-cover".into());
 
         let portraits = HashMap::from([("artist-one".to_owned(), "https://portrait".to_owned())]);
         let hits = super::rank(

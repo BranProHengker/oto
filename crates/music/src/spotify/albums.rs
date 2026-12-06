@@ -65,7 +65,11 @@ async fn legacy_album(session: &Session, album_id: &str) -> Result<AlbumDetail> 
                 .collect()
         }
     };
-    Ok(AlbumDetail { album, tracks })
+    Ok(AlbumDetail {
+        album,
+        tracks,
+        release_at: None,
+    })
 }
 
 pub async fn album_tracks(session: &Session, album_id: &str) -> Result<Vec<Track>> {

@@ -1,20 +1,19 @@
-//! Pairing the program with the listener's account.
-//!
-//! Soloist never takes a password or opens a browser. Started with `--pair` it lists itself as
-//! a Spotify Connect device on the local network, waits for one of Spotify's own apps to pick
-//! it, stores the sign-in that app hands over and exits. The API key is only checked at that
-//! sign-in, so a wrong key shows up after the listener has picked the device, not before.
+//! Pairs Soloist with the account Sonora uses, or through Spotify Connect on the local network
+//! when that cannot be done.
 
+use std::convert::Infallible;
 use std::ffi::OsStr;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use tokio::process::Child;
 use tokio::sync::mpsc::UnboundedReceiver;
-use tokio::sync::oneshot;
+use tokio::sync::{Notify, oneshot};
 
 use super::daemon::{RUNNING, follow, launch, stop};
+use super::zeroconf::{self, Signer};
 use super::{binary, data, enable, home, keep_key, paired_in, pairing, recheck};
 
 /// How long the listener gets to pick the device before pairing gives up.
@@ -34,6 +33,15 @@ const REFUSED: &str = "login failed";
 /// What the program prints, with all its logs on, once it listens for the app that picks it.
 /// The port follows.
 const LISTENING: &str = "Started ZeroConf service on port ";
+
+/// Logged once the sign-in is in Soloist's store.
+const STORED: &str = "pairing complete, credentials stored";
+
+/// How watching the pairing program ended.
+enum Ended {
+    Exited(Result<Option<i32>, Trouble>),
+    Stored,
+}
 
 /// Why pairing did not finish.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -58,10 +66,15 @@ pub enum Trouble {
 /// picks the device connects to it from the network, so a firewall has to let it in, along with
 /// mDNS on UDP 5353. The program only names the port with all its logs on, which is why it runs
 /// that way here.
+/// With a `signer` and an `account`, Soloist is signed in as that account straight away, with no
+/// Spotify app involved. When that cannot be done, `manual` fires and the device waits to be
+/// picked from a Spotify app instead.
 pub async fn pair(
     key: String,
     account: Option<String>,
+    signer: Option<Signer>,
     listening: oneshot::Sender<u16>,
+    manual: oneshot::Sender<()>,
 ) -> Result<(), Trouble> {
     let key = key.trim().to_owned();
     if key.is_empty() {
@@ -73,12 +86,55 @@ pub async fn pair(
 
     blocking(fresh).await??;
     let flags = ["--pair", "--verbose"].map(OsStr::new);
-    let mut child = launch(&key, &pairing(), &flags).map_err(failed)?;
+    let mut child = launch(&key, &pairing(), &flags).await.map_err(failed)?;
     let mut lines = follow(&mut child, &key);
-    let watched = tokio::time::timeout(PATIENCE, watch(&mut child, &mut lines, listening)).await;
+    let (found, port) = oneshot::channel();
+    // Soloist can log the stored sign-in before its answer to the offer arrives, so whichever
+    // of the two comes second wakes `stored`.
+    let (offered, seen) = (AtomicBool::new(false), AtomicBool::new(false));
+    let stored = Notify::new();
+    let offer_account = account.clone();
+    let own = async {
+        let signed = match (port.await, offer_account.as_deref(), signer) {
+            (Ok(port), Some(account), Some(signer)) => zeroconf::offer(port, account, signer).await,
+            _ => Err(anyhow::anyhow!("sonora has no spotify sign-in to offer")),
+        };
+        match signed {
+            Ok(()) => {
+                log::info!("soloist: signed in as the account sonora uses");
+                offered.store(true, Ordering::SeqCst);
+                if seen.load(Ordering::SeqCst) {
+                    stored.notify_one();
+                }
+            }
+            Err(error) => {
+                log::warn!(
+                    "soloist: cannot sign in on its own, waiting for a spotify app: {error:#}"
+                );
+                manual.send(()).ok();
+            }
+        }
+        std::future::pending::<Infallible>().await
+    };
+    let watched = tokio::time::timeout(PATIENCE, async {
+        tokio::select! {
+            ended = watch(&mut child, &mut lines, listening, found, &offered, &seen, &stored) => {
+                Ended::Exited(ended)
+            }
+            () = stored.notified() => Ended::Stored,
+            never = own => match never {},
+        }
+    })
+    .await;
     let code = match watched {
-        Ok(Ok(code)) => code,
-        Ok(Err(trouble)) => {
+        Ok(Ended::Exited(Ok(code))) => code,
+        // Soloist only waits for a Spotify app to settle its playback now, and none is there.
+        // It exits cleanly when stopped after storing the sign-in.
+        Ok(Ended::Stored) => {
+            stop(&mut child).await;
+            Some(0)
+        }
+        Ok(Ended::Exited(Err(trouble))) => {
             stop(&mut child).await;
             return Err(trouble);
         }
@@ -118,18 +174,32 @@ async fn watch(
     child: &mut Child,
     lines: &mut UnboundedReceiver<String>,
     listening: oneshot::Sender<u16>,
+    found: oneshot::Sender<u16>,
+    offered: &AtomicBool,
+    seen: &AtomicBool,
+    stored: &Notify,
 ) -> Result<Option<i32>, Trouble> {
     let mut open = true;
     let mut listening = Some(listening);
+    let mut found = Some(found);
     loop {
         tokio::select! {
             line = lines.recv(), if open => match line {
                 Some(line) if line.contains(REFUSED) => return Err(Trouble::Key),
                 Some(line) => {
-                    if let Some(port) = port_in(&line)
-                        && let Some(listening) = listening.take()
-                    {
-                        listening.send(port).ok();
+                    if let Some(port) = port_in(&line) {
+                        if let Some(listening) = listening.take() {
+                            listening.send(port).ok();
+                        }
+                        if let Some(found) = found.take() {
+                            found.send(port).ok();
+                        }
+                    }
+                    if line.contains(STORED) {
+                        seen.store(true, Ordering::SeqCst);
+                        if offered.load(Ordering::SeqCst) {
+                            stored.notify_one();
+                        }
                     }
                 }
                 None => open = false,

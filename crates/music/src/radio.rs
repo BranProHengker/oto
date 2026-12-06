@@ -3,7 +3,8 @@
 //!
 //! A station's address answers with the audio itself or with a short `.pls` or `.m3u` file that
 //! names it. The audio is pulled into an ordinary [`Stream`], with a preroll short enough that a
-//! station that sends no faster than it plays still starts within a second or two.
+//! station that sends no faster than it plays still starts within a second or two. The stream
+//! keeps only its last few megabytes, so a station plays for as long as it is listened to.
 //!
 //! A station is asked for the ICY metadata Icecast and Shoutcast servers weave into the audio,
 //! which names what it plays now. Those blocks are cut out before the decoder reads, and their
@@ -23,6 +24,10 @@ use crate::stream::{Body, Reader, Stream};
 /// How much of a station's stream has to arrive before it plays. A station sends audio about as
 /// fast as it is heard, so the preroll of a whole track would hold it silent for seconds.
 const PREROLL: usize = 32 * 1024;
+/// How much of a station's stream is kept, the latest of it. Minutes of audio at any bitrate a
+/// station sends, so a pause picks up where it left off unless it lasted longer than that, and
+/// then from the oldest audio still kept.
+const WINDOW: usize = 8 * 1024 * 1024;
 /// The most of a `.pls` or `.m3u` file that is read for the stream it names. Such a file is a
 /// few lines long.
 const LISTING_LIMIT: usize = 64 * 1024;
@@ -145,6 +150,10 @@ impl Tuned {
 }
 
 impl Body for Icy {
+    fn window(&self) -> Option<usize> {
+        Some(WINDOW)
+    }
+
     fn feed(&mut self, chunk: &[u8], out: &mut Vec<u8>) {
         let Some(every) = self.every else {
             out.extend_from_slice(chunk);

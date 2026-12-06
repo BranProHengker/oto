@@ -65,7 +65,11 @@ pub fn register(_lingers: bool, cx: &mut App) {
             hiding || (_lingers && Sonora::global(cx).settings.read(cx).close_to_tray());
 
         match should_linger {
-            true => crate::dock::show(false),
+            true => {
+                // Nothing draws a cover in the tray, so their pixels go until a window opens again.
+                ui::clear_artwork_cache(cx);
+                crate::dock::show(false);
+            }
             false => {
                 let tray = cx
                     .try_global::<crate::tray::Installed>()

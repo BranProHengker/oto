@@ -612,7 +612,7 @@ async fn engine_loop<F: Fetch>(
                             // already decoding, either still or through a gapless join
                             if joined {
                                 current = segued.take();
-                                watch_ahead(&fetch, &current, &ahead, &downloads, &events, &mut watching);
+                                watch_ahead(&fetch, &current, &mut ahead, &downloads, &events, &mut watching);
                             }
                             jobs.send(Job::Resume).ok();
                             continue;
@@ -725,6 +725,8 @@ async fn engine_loop<F: Fetch>(
                         epoch += 1;
                         preloading = None;
                         inflight = None;
+                        // what was fetched ahead goes with the track, or its download runs on
+                        ahead = None;
                         cue.clear();
                         wanted = false;
                         announcing = announcing.map(paused_now);
@@ -814,12 +816,15 @@ async fn engine_loop<F: Fetch>(
                             awaited = None;
                             inflight = None;
                             announcing = None;
-                            let refusal = match (fetch.gated(&error), fetch.blocked(&error)) {
-                                (true, _) => PlaybackEvent::Gated,
-                                (false, true) => PlaybackEvent::Blocked,
-                                (false, false) => PlaybackEvent::Unavailable {
-                                    id: Some(id),
-                                    timed_out: crate::trouble::timed_out(&format!("{error:#}")),
+                            let refusal = match error.downcast_ref::<crate::Unsubscribed>().copied() {
+                                Some(plan) => PlaybackEvent::Unsubscribed { upgrade: plan.upgrade },
+                                None => match (fetch.gated(&error), fetch.blocked(&error)) {
+                                    (true, _) => PlaybackEvent::Gated,
+                                    (false, true) => PlaybackEvent::Blocked,
+                                    (false, false) => PlaybackEvent::Unavailable {
+                                        id: Some(id),
+                                        timed_out: crate::trouble::timed_out(&format!("{error:#}")),
+                                    },
                                 },
                             };
                             events.send(refusal).ok();
@@ -885,7 +890,7 @@ async fn engine_loop<F: Fetch>(
                     settle(&mut current, join);
                 }
                 if current != before {
-                    watch_ahead(&fetch, &current, &ahead, &downloads, &events, &mut watching);
+                    watch_ahead(&fetch, &current, &mut ahead, &downloads, &events, &mut watching);
                 }
             }
             done = downloaded.recv() => {
@@ -1019,7 +1024,7 @@ fn watch<F: Fetch>(
 fn watch_ahead<F: Fetch>(
     fetch: &Arc<F>,
     current: &Option<String>,
-    ahead: &Option<(String, F::Loaded)>,
+    ahead: &mut Option<(String, F::Loaded)>,
     downloads: &UnboundedSender<String>,
     events: &UnboundedSender<PlaybackEvent>,
     watching: &mut Option<tokio::task::AbortHandle>,
@@ -1030,8 +1035,8 @@ fn watch_ahead<F: Fetch>(
     let Some(id) = current.as_deref() else {
         return;
     };
-    if let Some((_, loaded)) = ahead.as_ref().filter(|(cached, _)| cached == id) {
-        *watching = Some(watch(fetch, id, loaded, downloads, events));
+    if let Some((_, loaded)) = ahead.take_if(|(cached, _)| cached == id) {
+        *watching = Some(watch(fetch, id, &loaded, downloads, events));
     }
 }
 
@@ -1508,7 +1513,9 @@ fn audio_loop<F: Fetch>(
                     paced.pause();
                 }
                 Job::Resume => {
-                    playing = current.is_some();
+                    // A track whose decoder is done still has its end queued, which a pause in
+                    // its last seconds holds, so it plays on until the join is heard.
+                    playing = current.is_some() || joining.is_some();
                     if playing && paced.play().is_err() {
                         return;
                     }

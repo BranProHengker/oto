@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use crate::models::{
-    Album, AlbumDetail, Artist, ArtistProfile, ArtistRef, Playlist, PlaylistDetail, ReleaseType,
-    Track, UserProfile,
+    Album, AlbumDetail, Artist, ArtistProfile, ArtistRef, Meta, Playlist, PlaylistDetail,
+    ReleaseType, Track, UserProfile,
 };
 
 /// The longer edge of a large cover, wide enough for the fullscreen player on a 2x display.
@@ -15,7 +15,7 @@ pub fn track(source: ytmusic::Track, index: u32) -> Track {
         .map(|artist| artist.name.as_str())
         .collect::<Vec<_>>()
         .join(", ");
-    let artist_refs = source
+    let artist_refs: Vec<_> = source
         .artists
         .into_iter()
         .map(|artist| ArtistRef {
@@ -29,29 +29,26 @@ pub fn track(source: ytmusic::Track, index: u32) -> Track {
         name: source.title,
         subtitle_len: 0,
         playable: source.available,
-        artists,
-        artist_refs,
+        artists: artists.into(),
+        artist_refs: artist_refs.into(),
         album: source
             .album
             .as_ref()
-            .map(|album| album.name.clone())
-            .unwrap_or_default(),
+            .map(|album| album.name.as_str())
+            .unwrap_or_default()
+            .into(),
         // YouTube Music names a song's own artists only
-        album_artist: String::new(),
-        album_id: source.album.and_then(|album| album.id),
-        cover: cover(&source.thumbnails),
+        album_artist: Default::default(),
+        album_id: source.album.and_then(|album| album.id).map(Into::into),
+        cover: cover(&source.thumbnails).map(Into::into),
         duration: source.duration.unwrap_or(Duration::ZERO),
         added_at: None,
-        added_by: None,
-        playcount: None,
         popularity: 0,
         explicit: source.explicit,
         track_number: index + 1,
         disc_number: 1,
         tags: Vec::new(),
-        languages: Vec::new(),
-        credits: Vec::new(),
-        format: None,
+        meta: Meta::default(),
     }
 }
 
@@ -97,6 +94,7 @@ pub fn album_detail(source: ytmusic::AlbumDetail) -> AlbumDetail {
     AlbumDetail {
         album: album(source.album),
         tracks,
+        release_at: None,
     }
 }
 
@@ -158,6 +156,7 @@ pub fn artist(source: ytmusic::Artist) -> Artist {
         .collect();
     Artist {
         name: source.name,
+        upcoming_release: None,
         cover_large: cover_large(&source.thumbnails),
         // YouTube's header picture is also the artist's portrait, so the page washes the portrait
         // out behind the hero instead of showing the same picture twice.
@@ -253,4 +252,72 @@ fn resized(url: &str, edge: u32) -> String {
         .collect::<Vec<_>>()
         .join("-");
     format!("{base}={options}")
+}
+
+/// Shrinks matching width and height options or a longest-side option on a Google cover URL.
+/// Without `-c` the server fits the picture inside that square rather than cropping it, so the
+/// side leaves room for a wide one. Returns `None` if no smaller size covers `edge`.
+pub fn thumbnail_at(url: &str, edge: u32) -> Option<String> {
+    let (base, options) = url.rsplit_once('=')?;
+    let host = base.strip_prefix("https://")?.split('/').next()?;
+    if !(host.ends_with(".googleusercontent.com") || host.ends_with(".ggpht.com"))
+        || base.contains('?')
+        || options.contains(['/', '?', '&'])
+    {
+        return None;
+    }
+    let size = |prefix: char| {
+        options
+            .split('-')
+            .find_map(|option| option.strip_prefix(prefix)?.parse::<u32>().ok())
+    };
+    let current = match (size('w'), size('h'), size('s')) {
+        (Some(width), Some(height), None) if width == height => width,
+        (None, None, Some(longer)) => longer,
+        _ => return None,
+    };
+    let side = match options.split('-').any(|option| option == "c") {
+        true => crate::cover::thumbnail_side(edge, current)?,
+        false => crate::cover::fitted_thumbnail_side(edge, current)?,
+    };
+    let options = options
+        .split('-')
+        .map(|option| {
+            let sized = ['w', 'h', 's'].into_iter().find(|prefix| {
+                option
+                    .strip_prefix(*prefix)
+                    .is_some_and(|value| value.parse::<u32>().is_ok())
+            });
+            match sized {
+                Some(prefix) => format!("{prefix}{side}"),
+                None => option.to_owned(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("-");
+    Some(format!("{base}={options}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A square size the server fits a picture into leaves room for a wide one, as a longest
+    /// side does, while one it crops to asks for the edge alone.
+    #[test]
+    fn a_square_size_without_a_crop_leaves_room_for_a_wide_picture() {
+        let at = |options: &str| {
+            thumbnail_at(
+                &format!("https://lh3.googleusercontent.com/cover={options}"),
+                64,
+            )
+        };
+        let shrunk =
+            |options: &str| Some(format!("https://lh3.googleusercontent.com/cover={options}"));
+        assert_eq!(at("w544-h544-l90-rj"), shrunk("w128-h128-l90-rj"));
+        assert_eq!(at("w544-h544-c-l90-rj"), shrunk("w64-h64-c-l90-rj"));
+        assert_eq!(at("s544"), shrunk("s128"));
+        assert_eq!(at("s544-c"), shrunk("s64-c"));
+        assert_eq!(at("w544-h306-l90-rj"), None);
+    }
 }

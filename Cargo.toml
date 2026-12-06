@@ -10,6 +10,8 @@ license = "GPL-3.0-or-later"
 repository = "https://github.com/BranProHengker/oto"
 
 [workspace.dependencies]
+aes = "0.9"
+ctr = "0.10"
 embed = { path = "crates/embed" }
 cli = { path = "crates/cli" }
 i18n = { path = "crates/i18n" }
@@ -51,8 +53,8 @@ fastrand = "2.5"
 futures = "0.3"
 gethostname = "1.1"
 fluent-bundle = "0.16"
-gpui = { git = "https://github.com/sonorahq/gpui", rev = "7975424ce706366d51f3c93e9212fdcb243f9a61" }
-gpui_platform = { git = "https://github.com/sonorahq/gpui", rev = "7975424ce706366d51f3c93e9212fdcb243f9a61", features = [
+gpui = { git = "https://github.com/sonorahq/gpui", rev = "42d375615d19da5fcd752c7c6f34bd754d4e582b" }
+gpui_platform = { git = "https://github.com/sonorahq/gpui", rev = "42d375615d19da5fcd752c7c6f34bd754d4e582b", features = [
     "font-kit",
     "wayland",
     "x11",
@@ -166,6 +168,7 @@ objc2-io-kit = { version = "0.3", default-features = false, features = [
 ] }
 ashpd = { version = "0.13", default-features = false, features = [
     "async-io",
+    "background",
     "inhibit",
     "settings",
 ] }
@@ -218,8 +221,9 @@ tray-icon = { version = "0.26", default-features = false }
 unic-langid = { version = "0.9", features = ["macros"] }
 unicode-bidi = "0.3"
 unicode-segmentation = "1.13"
-ytmusic = { git = "https://github.com/sonorahq/ytmusic-rs", rev = "a7ce546" }
+ytmusic = { git = "https://github.com/sonorahq/ytmusic-rs", rev = "f625709" }
 
+prost = "0.14"
 librespot-core = { version = "0.8.0", default-features = false, features = [
     "rustls-tls-native-roots",
 ] }
@@ -237,6 +241,7 @@ opensubsonic = "0.7"
 tokio = { version = "1.54", features = [
     "rt-multi-thread",
     "net",
+    "fs",
     "io-util",
     "macros",
     "process",

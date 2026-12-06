@@ -131,6 +131,23 @@ pub fn instrumental(query: &LyricsQuery, hits: &[LyricsHit]) -> bool {
     matching().any(|hit| hit.instrumental) && !matching().any(|hit| !hit.lyrics.is_empty())
 }
 
+/// [`matched`] for a song a source lists before handing over its lyrics, so a source can skip
+/// downloading sheets that would be dropped anyway.
+pub fn matches(query: &LyricsQuery, title: &str, artist: &str, duration: Option<Duration>) -> bool {
+    let hit = LyricsHit {
+        source: "",
+        trust: 0,
+        lyrics: Lyrics::plain(""),
+        instrumental: false,
+        title: title.to_owned(),
+        artist: artist.to_owned(),
+        album: None,
+        duration,
+        writers: Vec::new(),
+    };
+    matched(query, &hit)
+}
+
 /// Whether a hit is for the queried track at all: the same title and artist, and a length close
 /// enough when both are known. Ranking and the instrumental check never look at any other hit.
 pub fn matched(query: &LyricsQuery, hit: &LyricsHit) -> bool {
@@ -502,24 +519,36 @@ fn artist_names(artists: &str) -> impl Iterator<Item = &str> {
 }
 
 /// A title or name folded for comparison: the lowercase letters and digits outside brackets and
-/// before any ` - ` suffix. A name with no letter or digit, such as `☆♥`, keeps its other visible
-/// characters instead, so it still matches itself.
+/// before any ` - ` suffix. A name wholly in brackets, such as `(Interlude)`, keeps the outermost
+/// text they hold, and one with no letter or digit, such as `☆♥`, keeps its other visible
+/// characters instead, so each still matches itself.
 pub(super) fn undecorated(text: &str) -> String {
     let text = text.split(" - ").next().unwrap_or(text);
     let mut depth = 0usize;
-    let bare: Vec<char> = text
+    let nested: Vec<(usize, char)> = text
         .chars()
-        .filter(|letter| match letter {
+        .filter_map(|letter| match letter {
             '(' | '[' => {
                 depth += 1;
-                false
+                None
             }
             ')' | ']' => {
                 depth = depth.saturating_sub(1);
-                false
+                None
             }
-            _ => depth == 0,
+            _ => Some((depth, letter)),
         })
+        .collect();
+    let shallowest = nested
+        .iter()
+        .filter(|(_, letter)| !letter.is_whitespace() && !VARIATION_SELECTORS.contains(letter))
+        .map(|&(depth, _)| depth)
+        .min()
+        .unwrap_or(0);
+    let bare: Vec<char> = nested
+        .into_iter()
+        .filter(|&(depth, _)| depth == shallowest)
+        .map(|(_, letter)| letter)
         .collect();
     let letters: String = bare
         .iter()
@@ -1047,6 +1076,24 @@ mod tests {
         assert!(alike("Jaded", "Jaded - Single"));
         assert!(alike("Jaded (Remastered 2024)", "Jaded"));
         assert!(alike("Love Story", "Love Story (Taylor's Version)"));
+    }
+
+    #[test]
+    fn a_title_wholly_in_brackets_matches_itself() {
+        for (title, found, matches) in [
+            ("(Interlude)", "[Interlude]", true),
+            ("(Interlude)", "(Outro)", false),
+            ("((Interlude)\u{fe0f})", "Interlude", true),
+            ("(Interlude (Acoustic))", "Interlude (Acoustic)", true),
+            ("(Interlude - Acoustic)", "Interlude - Acoustic", true),
+            (
+                "(Interlude (Acoustic))",
+                "(Interlude (Acoustic)) - Single",
+                true,
+            ),
+        ] {
+            assert_eq!(alike(title, found), matches, "{title} against {found}");
+        }
     }
 
     #[test]

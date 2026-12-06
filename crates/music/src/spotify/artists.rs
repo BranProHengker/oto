@@ -277,7 +277,7 @@ async fn overview_artist(session: &Session, overview: pathfinder::Overview) -> R
         .into_iter()
         .filter_map(|(uri, playcount)| {
             let mut track = known_tracks.remove(&uri)?;
-            track.playcount = playcount;
+            track.meta.edit(|meta| meta.playcount = playcount);
             Some(track)
         })
         .collect();
@@ -294,6 +294,7 @@ async fn overview_artist(session: &Session, overview: pathfinder::Overview) -> R
         followers: None,
         top_tracks,
         albums: overview.albums,
+        upcoming_release: None,
     })
 }
 
@@ -524,6 +525,7 @@ fn artist_from(artist: &ArtistMessage, top_tracks: Vec<Track>, albums: Vec<Album
         followers: None,
         top_tracks,
         albums,
+        upcoming_release: None,
     }
 }
 

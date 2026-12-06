@@ -1,12 +1,14 @@
+use std::borrow::Borrow;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::RwLock;
+use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow};
 use async_trait::async_trait;
 use storage::Database;
 
 use crate::cover::{self, CoverLimits};
+use crate::features::{FileDeletion, PlaylistCovers, PlaylistFiles, PlaylistOrder, TagEditing};
 use crate::order;
 use crate::{
     Album, AlbumCatalogue, AlbumDetail, Artist, ArtistCatalogue, ArtistProfile, GenreItem,
@@ -58,30 +60,95 @@ fn discard(cover: Option<PathBuf>) {
     }
 }
 
+/// The library a scan found, which never changes for the life of the client, with where each
+/// track, album and artist sits in it by id.
 pub struct LocalClient {
-    scanned: RwLock<Scanned>,
+    scanned: Scanned,
+    lookup: Lookup,
     store: Store,
     index: Index,
+}
+
+/// Positions in a scan's lists by id, built once so a lookup by id costs a hash rather than a
+/// walk over the whole library. The first of two entries sharing an id wins, as a walk finds it.
+#[derive(Default)]
+struct Lookup {
+    tracks: HashMap<String, usize>,
+    albums: HashMap<String, usize>,
+    artists: HashMap<String, usize>,
+    /// Each album's tracks in scan order.
+    album_tracks: HashMap<Arc<str>, Vec<usize>>,
+}
+
+impl Lookup {
+    fn new(scanned: &Scanned) -> Self {
+        let mut lookup = Self::default();
+        for (at, track) in scanned.tracks.iter().enumerate() {
+            if let Some(id) = &track.id {
+                lookup.tracks.entry(id.clone()).or_insert(at);
+            }
+            if let Some(album) = &track.album_id {
+                lookup
+                    .album_tracks
+                    .entry(album.clone())
+                    .or_default()
+                    .push(at);
+            }
+        }
+        for (at, album) in scanned.albums.iter().enumerate() {
+            lookup.albums.entry(album.id.clone()).or_insert(at);
+        }
+        for (at, artist) in scanned.artists.iter().enumerate() {
+            lookup.artists.entry(artist.id.clone()).or_insert(at);
+        }
+        lookup
+    }
 }
 
 impl LocalClient {
     pub fn new(scanned: Scanned, database: Database, index: Index) -> Self {
         Self {
-            scanned: RwLock::new(scanned),
+            lookup: Lookup::new(&scanned),
+            scanned,
             store: Store::new(database),
             index,
         }
     }
 
+    fn track_by_id(&self, id: &str) -> Option<&Track> {
+        let at = self.lookup.tracks.get(id)?;
+        self.scanned.tracks.get(*at)
+    }
+
+    fn album_by_id(&self, id: &str) -> Option<&Album> {
+        let at = self.lookup.albums.get(id)?;
+        self.scanned.albums.get(*at)
+    }
+
+    fn artist_by_id(&self, id: &str) -> Option<&SavedArtist> {
+        let at = self.lookup.artists.get(id)?;
+        self.scanned.artists.get(*at)
+    }
+
+    /// One album's tracks in scan order.
+    fn tracks_of(&self, album_id: &str) -> impl Iterator<Item = &Track> {
+        self.lookup
+            .album_tracks
+            .get(album_id)
+            .into_iter()
+            .flatten()
+            .map(|&at| &self.scanned.tracks[at])
+    }
+
     fn listed(&self, ids: &[String]) -> Vec<Track> {
-        let scanned = self.scanned.read().unwrap();
-        let cached = self.store.cached_tracks(ids).unwrap_or_default();
+        let needs_cache = ids.iter().any(|id| self.track_by_id(id).is_none());
+        let cached = match needs_cache {
+            true => self.store.cached_tracks(ids).unwrap_or_default(),
+            false => HashMap::new(),
+        };
         ids.iter()
             .filter_map(|id| {
-                scanned
-                    .tracks
-                    .iter()
-                    .find(|track| track.id.as_deref() == Some(id.as_str()))
+                self.track_by_id(id)
                     .cloned()
                     .or_else(|| cached.get(id).cloned())
             })
@@ -98,15 +165,9 @@ impl LocalClient {
 
     /// The index of each of `ids` the library holds, which are the ones `listed` keeps.
     fn held(&self, ids: &[String]) -> Vec<usize> {
-        let scanned = self.scanned.read().unwrap();
-        let known: HashSet<&str> = scanned
-            .tracks
-            .iter()
-            .filter_map(|track| track.id.as_deref())
-            .collect();
         ids.iter()
             .enumerate()
-            .filter(|(_, id)| known.contains(id.as_str()))
+            .filter(|(_, id)| self.track_by_id(id).is_some())
             .map(|(index, _)| index)
             .collect()
     }
@@ -122,20 +183,14 @@ impl LocalClient {
     }
 
     fn album_track_paths(&self, track_id: &str) -> Vec<PathBuf> {
-        let scanned = self.scanned.read().unwrap();
-        let Some(album_id) = scanned
-            .tracks
-            .iter()
-            .find(|track| track.id.as_deref() == Some(track_id))
+        let Some(album_id) = self
+            .track_by_id(track_id)
             .and_then(|track| track.album_id.as_deref())
         else {
             return Vec::new();
         };
 
-        scanned
-            .tracks
-            .iter()
-            .filter(|track| track.album_id.as_deref() == Some(album_id))
+        self.tracks_of(album_id)
             .filter_map(|track| track.id.as_deref())
             .filter_map(wire::path_from_track_id)
             .map(Path::to_path_buf)
@@ -146,8 +201,8 @@ impl LocalClient {
     /// the library does not hold. A path is matched as written first, then by where it really
     /// leads, so a `..` or a folder reached through a link still finds its file.
     fn find_files(&self, paths: &[PathBuf]) -> (Vec<String>, usize) {
-        let scanned = self.scanned.read().unwrap();
-        let known: HashSet<&str> = scanned
+        let known: HashSet<&str> = self
+            .scanned
             .tracks
             .iter()
             .filter_map(|track| track.id.as_deref())
@@ -186,13 +241,7 @@ impl LocalClient {
     /// One album's tracks in playing order. The scan keeps every track in the order the
     /// folders were walked, which is not the order an album is meant to be heard in.
     fn album_songs(&self, album_id: &str) -> Vec<Track> {
-        let scanned = self.scanned.read().unwrap();
-        let mut tracks: Vec<Track> = scanned
-            .tracks
-            .iter()
-            .filter(|track| track.album_id.as_deref() == Some(album_id))
-            .cloned()
-            .collect();
+        let mut tracks: Vec<Track> = self.tracks_of(album_id).cloned().collect();
         tracks.sort_by(|a, b| {
             (a.disc_number, a.track_number)
                 .cmp(&(b.disc_number, b.track_number))
@@ -202,7 +251,7 @@ impl LocalClient {
     }
 }
 
-fn playlist_from(stored: Stored, tracks: &[Track]) -> Playlist {
+fn playlist_from(stored: Stored, tracks: &[impl Borrow<Track>]) -> Playlist {
     let own = stored
         .cover
         .map(|path| format!("file://{}", path.display()));
@@ -215,7 +264,11 @@ fn playlist_from(stored: Stored, tracks: &[Track]) -> Playlist {
         collaborative: false,
         blend: false,
         public: false,
-        cover: own.or_else(|| tracks.iter().find_map(|track| track.cover.clone())),
+        cover: own.or_else(|| {
+            tracks
+                .iter()
+                .find_map(|track| track.borrow().cover.as_deref().map(str::to_owned))
+        }),
         track_count: tracks.len() as u32,
         modified_at: Some(stored.modified_at / 1_000),
         read_only: false,
@@ -231,11 +284,7 @@ impl MusicApi for LocalClient {
                 Some(format!("file://{}", path.display()))
             }
             MediaKind::Album => {
-                let scanned = self.scanned.read().unwrap();
-                let track = scanned
-                    .tracks
-                    .iter()
-                    .find(|track| track.album_id.as_deref() == Some(id))?;
+                let track = self.tracks_of(id).next()?;
                 let path = wire::path_from_track_id(track.id.as_deref()?)?;
                 let dir = path.parent()?;
                 Some(format!("file://{}", dir.display()))
@@ -253,14 +302,13 @@ impl MusicApi for LocalClient {
     }
 
     async fn artist(&self, artist_id: &str) -> Result<Artist> {
-        let scanned = self.scanned.read().unwrap();
-        let artist = scanned
-            .artists
-            .iter()
-            .find(|artist| artist.id == artist_id)
+        let scanned = &self.scanned;
+        let artist = self
+            .artist_by_id(artist_id)
             .cloned()
             .ok_or_else(|| anyhow!("cannot find local artist {artist_id}"))?;
         Ok(Artist {
+            upcoming_release: None,
             name: artist.name,
             cover_large: artist.cover,
             banner: None,
@@ -295,7 +343,7 @@ impl MusicApi for LocalClient {
     /// The albums the artist only appears on: a track of theirs sits on it, but the album is
     /// credited to someone else. Newest first.
     async fn artist_catalogue(&self, artist_id: &str, _known: &[Track]) -> Result<ArtistCatalogue> {
-        let scanned = self.scanned.read().unwrap();
+        let scanned = &self.scanned;
         let credits = |refs: &[crate::ArtistRef]| {
             refs.iter()
                 .any(|artist_ref| artist_ref.id.as_deref() == Some(artist_id))
@@ -320,11 +368,8 @@ impl MusicApi for LocalClient {
     }
 
     async fn artist_profile(&self, artist_id: &str) -> Result<ArtistProfile> {
-        let scanned = self.scanned.read().unwrap();
-        let artist = scanned
-            .artists
-            .iter()
-            .find(|artist| artist.id == artist_id)
+        let artist = self
+            .artist_by_id(artist_id)
             .cloned()
             .ok_or_else(|| anyhow!("cannot find local artist {artist_id}"))?;
         Ok(ArtistProfile {
@@ -335,11 +380,10 @@ impl MusicApi for LocalClient {
     }
 
     async fn artist_images(&self, ids: Vec<String>) -> Result<HashMap<String, String>> {
-        let scanned = self.scanned.read().unwrap();
         Ok(ids
             .into_iter()
             .filter_map(|id| {
-                let portrait = scanned.portraits.get(&id)?;
+                let portrait = self.scanned.portraits.get(&id)?;
                 Some((id.clone(), portrait.clone()))
             })
             .collect())
@@ -347,15 +391,10 @@ impl MusicApi for LocalClient {
 
     async fn saved_tracks(&self) -> Result<Vec<Track>> {
         let starred = self.store.starred(Starred::Tracks)?;
-        let scanned = self.scanned.read().unwrap();
         Ok(starred
             .into_iter()
             .filter_map(|(id, added_at)| {
-                let mut track = scanned
-                    .tracks
-                    .iter()
-                    .find(|track| track.id.as_deref() == Some(id.as_str()))
-                    .cloned()?;
+                let mut track = self.track_by_id(&id).cloned()?;
                 track.added_at = Some(added_at);
                 Some(track)
             })
@@ -363,46 +402,15 @@ impl MusicApi for LocalClient {
     }
 
     async fn all_tracks(&self) -> Result<Vec<Track>> {
-        let scanned = self.scanned.read().unwrap();
-        Ok(scanned.tracks.clone())
+        Ok(self.scanned.tracks.clone())
     }
 
     async fn set_track_saved(&self, track_id: &str, saved: bool) -> Result<()> {
         self.store.set_starred(Starred::Tracks, track_id, saved)
     }
 
-    async fn track_tags(&self, track_id: &str) -> Result<TrackTags> {
-        let path = wire::path_from_track_id(track_id)
-            .ok_or_else(|| anyhow!("{track_id} is not a local track id"))?;
-        tags::read(path)
-    }
-
-    async fn set_track_tags(&self, track_id: &str, updated: TrackTags) -> Result<()> {
-        let path = wire::path_from_track_id(track_id)
-            .ok_or_else(|| anyhow!("{track_id} is not a local track id"))?;
-        let year_changed = tags::read(path)?.year != updated.year;
-        let album_tracks = year_changed.then(|| self.album_track_paths(track_id));
-
-        tags::write(path, &updated)?;
-        let mut written = vec![path.to_path_buf()];
-        if let Some(album_tracks) = album_tracks {
-            for sibling in album_tracks.into_iter().filter(|sibling| sibling != path) {
-                tags::write_year(&sibling, &updated.year)?;
-                written.push(sibling);
-            }
-        }
-        // A file written in place leaves its folder's time alone, so the next scan would trust
-        // the old tags. Dropping the rows here is what makes it read them again.
-        self.index.forget(&written);
-        Ok(())
-    }
-
     async fn track(&self, track_id: &str) -> Result<Track> {
-        let scanned = self.scanned.read().unwrap();
-        scanned
-            .tracks
-            .iter()
-            .find(|track| track.id.as_deref() == Some(track_id))
+        self.track_by_id(track_id)
             .cloned()
             .ok_or_else(|| anyhow!("cannot find local track {track_id}"))
     }
@@ -411,18 +419,19 @@ impl MusicApi for LocalClient {
         Ok(None)
     }
 
+    /// Every playlist with its count and cover, from one read of all their tracks.
     async fn playlists(&self) -> Result<Vec<Playlist>> {
-        Ok(self
-            .store
-            .list()?
+        let listed = self.store.list()?;
+        let mut tracks = self.store.every_track().unwrap_or_else(|error| {
+            log::warn!("local: cannot read the songs of the playlists: {error:#}");
+            HashMap::new()
+        });
+        Ok(listed
             .into_iter()
             .map(|stored| {
-                let tracks = self
-                    .store
-                    .tracks(&stored.id)
-                    .map(|ids| self.listed(&ids))
-                    .unwrap_or_default();
-                playlist_from(stored, &tracks)
+                let ids = tracks.remove(&stored.id).unwrap_or_default();
+                let listed = self.listed(&ids);
+                playlist_from(stored, &listed)
             })
             .collect())
     }
@@ -454,37 +463,6 @@ impl MusicApi for LocalClient {
         Err(anyhow!(NOT_SUPPORTED))
     }
 
-    async fn set_playlist_public(&self, _playlist_id: &str, _public: bool) -> Result<()> {
-        Err(anyhow!(NOT_SUPPORTED))
-    }
-
-    /// Keeps the cover as a JPEG in Sonora's data folder, named afresh on every change so an
-    /// image cache keyed by the path never shows the old one.
-    async fn set_playlist_cover(&self, playlist_id: &str, image: Option<&[u8]>) -> Result<()> {
-        self.store.one(playlist_id)?;
-        let written = match image {
-            Some(image) => {
-                let jpeg = cover::square_jpeg(image, COVER_LIMITS)?;
-                let path = cover_path(playlist_id);
-                let folder = path.parent().context("cannot place a playlist cover")?;
-                std::fs::create_dir_all(folder).context("cannot create the covers folder")?;
-                std::fs::write(&path, jpeg).context("cannot write the playlist cover")?;
-                Some(path)
-            }
-            None => None,
-        };
-        match self.store.set_cover(playlist_id, written.as_deref()) {
-            Ok(previous) => {
-                discard(previous);
-                Ok(())
-            }
-            Err(error) => {
-                discard(written);
-                Err(error)
-            }
-        }
-    }
-
     async fn add_track_to_playlist(&self, playlist_id: &str, track_id: &str) -> Result<()> {
         self.store.add(playlist_id, track_id)
     }
@@ -497,83 +475,12 @@ impl MusicApi for LocalClient {
         self.store.remove(playlist_id, track_id)
     }
 
-    /// Counts the moves in the tracks the library still holds, so a stored track whose file has
-    /// gone keeps its place among the others.
-    async fn reorder_playlist(
-        &self,
-        playlist_id: &str,
-        seen: &[String],
-        wanted: &[String],
-    ) -> Result<()> {
-        let mut stored = self.store.tracks(playlist_id)?;
-        let held = self.held(&stored);
-        let listed: Vec<Option<&str>> = held
-            .iter()
-            .map(|&index| Some(stored[index].as_str()))
-            .collect();
-        order::confirm(&listed, seen)?;
-        let steps = order::moves(seen, wanted)?;
-        for placement in order::placements(stored.len(), &held, &steps)? {
-            order::move_item(&mut stored, placement.from, placement.to());
-        }
-        self.store.reorder(playlist_id, &stored)
-    }
-
-    /// Reads a playlist file, or gathers a whole folder of music. Either way only tracks the
-    /// library already holds go in, so a file the scan never took is counted rather than stored.
-    async fn import_playlist(&self, path: &Path) -> Result<ImportedPlaylist> {
-        let folder = path.is_dir();
-        let (found, skipped) = match folder {
-            true => self.find_files(&audio_files(path)),
-            false => {
-                let bytes = std::fs::read(path)
-                    .with_context(|| format!("cannot read {}", path.display()))?;
-                let beside = path.parent().unwrap_or_else(|| Path::new(""));
-                self.find_files(&m3u::read(&bytes, beside))
-            }
-        };
-        // A folder is named by itself, while a playlist file drops its extension.
-        let named = match folder {
-            true => path.file_name(),
-            false => path.file_stem(),
-        };
-        let name = named
-            .map(|name| name.to_string_lossy().trim().to_owned())
-            .unwrap_or_default();
-        if found.is_empty() {
-            return Ok(ImportedPlaylist {
-                playlist: None,
-                name,
-                skipped,
-            });
-        }
-        let id = self.store.create(&name)?;
-        self.store.extend(&id, &found)?;
-        Ok(ImportedPlaylist {
-            playlist: Some(self.assemble(&id)?.playlist),
-            name,
-            skipped,
-        })
-    }
-
-    async fn export_playlist(&self, playlist_id: &str, path: &Path) -> Result<()> {
-        let tracks = self.listed(&self.store.tracks(playlist_id)?);
-        let folder = path.parent().unwrap_or(Path::new(""));
-        std::fs::write(path, m3u::write(&tracks, folder))
-            .with_context(|| format!("cannot write {}", path.display()))
-    }
-
     async fn saved_albums(&self) -> Result<Vec<Album>> {
         let starred = self.store.starred(Starred::Albums)?;
-        let scanned = self.scanned.read().unwrap();
         Ok(starred
             .into_iter()
             .filter_map(|(id, added_at)| {
-                let mut album = scanned
-                    .albums
-                    .iter()
-                    .find(|album| album.id == id)
-                    .cloned()?;
+                let mut album = self.album_by_id(&id).cloned()?;
                 album.added_at = Some(added_at);
                 Some(album)
             })
@@ -581,8 +488,7 @@ impl MusicApi for LocalClient {
     }
 
     async fn all_albums(&self) -> Result<Vec<Album>> {
-        let scanned = self.scanned.read().unwrap();
-        Ok(scanned.albums.clone())
+        Ok(self.scanned.albums.clone())
     }
 
     async fn set_album_saved(&self, album_id: &str, saved: bool) -> Result<()> {
@@ -591,15 +497,10 @@ impl MusicApi for LocalClient {
 
     async fn saved_artists(&self) -> Result<Vec<SavedArtist>> {
         let starred = self.store.starred(Starred::Artists)?;
-        let scanned = self.scanned.read().unwrap();
         Ok(starred
             .into_iter()
             .filter_map(|(id, added_at)| {
-                let mut artist = scanned
-                    .artists
-                    .iter()
-                    .find(|artist| artist.id == id)
-                    .cloned()?;
+                let mut artist = self.artist_by_id(&id).cloned()?;
                 artist.added_at = Some(added_at);
                 Some(artist)
             })
@@ -607,7 +508,7 @@ impl MusicApi for LocalClient {
     }
 
     async fn all_artists(&self) -> Result<Vec<SavedArtist>> {
-        Ok(self.scanned.read().unwrap().artists.clone())
+        Ok(self.scanned.artists.clone())
     }
 
     async fn set_artist_saved(&self, artist_id: &str, saved: bool) -> Result<()> {
@@ -616,17 +517,13 @@ impl MusicApi for LocalClient {
 
     async fn album(&self, album_id: &str) -> Result<AlbumDetail> {
         let album = self
-            .scanned
-            .read()
-            .unwrap()
-            .albums
-            .iter()
-            .find(|album| album.id == album_id)
+            .album_by_id(album_id)
             .cloned()
             .ok_or_else(|| anyhow!("cannot find local album {album_id}"))?;
         Ok(AlbumDetail {
             album,
             tracks: self.album_songs(album_id),
+            release_at: None,
         })
     }
 
@@ -642,8 +539,8 @@ impl MusicApi for LocalClient {
         album_id: &str,
         _artist_id: Option<&str>,
     ) -> Result<AlbumCatalogue> {
-        let scanned = self.scanned.read().unwrap();
-        let Some(page) = scanned.albums.iter().find(|album| album.id == album_id) else {
+        let scanned = &self.scanned;
+        let Some(page) = self.album_by_id(album_id) else {
             return Ok(AlbumCatalogue::default());
         };
         let mut seen = HashSet::from([album_id]);
@@ -682,43 +579,24 @@ impl MusicApi for LocalClient {
         Ok(distinct_covers(&tracks, wanted.max(COVERS)))
     }
 
-    async fn track_radio(
-        &self,
-        _track_id: &str,
-        _from: Option<&str>,
-    ) -> Result<(Vec<Track>, Option<String>)> {
-        Ok((Vec::new(), None))
-    }
-
     async fn search(&self, query: &str) -> Result<Vec<Track>> {
         let query = query.to_lowercase();
-        let scanned = self.scanned.read().unwrap();
-        Ok(scanned
+        let mut folded = String::new();
+        Ok(self
+            .scanned
             .tracks
             .iter()
             .filter(|track| {
-                track.name.to_lowercase().contains(&query)
-                    || track.artists.to_lowercase().contains(&query)
-                    || track.album.to_lowercase().contains(&query)
+                [&*track.name, &*track.artists, &*track.album]
+                    .into_iter()
+                    .any(|text| holds(text, &query, &mut folded))
             })
             .cloned()
             .collect())
     }
 
-    async fn delete_track_file(&self, track_id: &str) -> Result<()> {
-        let path = wire::path_from_track_id(track_id)
-            .ok_or_else(|| anyhow!("{track_id} is not a local track id"))?;
-
-        self.store.set_starred(Starred::Tracks, track_id, false)?;
-        std::fs::remove_file(path).with_context(|| format!("cannot delete {}", path.display()))?;
-        Ok(())
-    }
-
     async fn home(&self) -> Result<HomeFeed> {
-        let (tracks, albums) = {
-            let scanned = self.scanned.read().unwrap();
-            (scanned.tracks.clone(), scanned.albums.clone())
-        };
+        let (tracks, albums) = (self.scanned.tracks.clone(), self.scanned.albums.clone());
         if tracks.is_empty() && albums.is_empty() {
             return Ok(HomeFeed::default());
         }
@@ -823,7 +701,7 @@ impl MusicApi for LocalClient {
             });
         }
 
-        let mut artists = self.scanned.read().unwrap().artists.clone();
+        let mut artists = self.scanned.artists.clone();
         if !artists.is_empty() {
             fastrand::shuffle(&mut artists);
             sections.push(GenreSection {
@@ -861,6 +739,153 @@ impl MusicApi for LocalClient {
             quick_picks: Some(quick_tracks),
             sections,
         })
+    }
+}
+
+#[async_trait]
+impl PlaylistCovers for LocalClient {
+    async fn edit_playlist_appearance(
+        &self,
+        playlist_id: &str,
+        name: Option<&str>,
+        image: Option<&[u8]>,
+    ) -> Result<Option<String>> {
+        self.store.one(playlist_id)?;
+        let written = match image {
+            Some(image) => {
+                let jpeg = cover::square_jpeg(image, COVER_LIMITS)?;
+                let path = cover_path(playlist_id);
+                let folder = path.parent().context("cannot place a playlist cover")?;
+                std::fs::create_dir_all(folder).context("cannot create the covers folder")?;
+                std::fs::write(&path, jpeg).context("cannot write the playlist cover")?;
+                Some(path)
+            }
+            None => None,
+        };
+        match self.store.set_cover(playlist_id, written.as_deref()) {
+            Ok(previous) => discard(previous),
+            Err(error) => {
+                discard(written);
+                return Err(error);
+            }
+        }
+        if let Some(name) = name {
+            self.rename_playlist(playlist_id, name).await?;
+        }
+        Ok(crate::features::current_cover(self, playlist_id).await)
+    }
+}
+
+#[async_trait]
+impl PlaylistOrder for LocalClient {
+    /// Counts the moves in the tracks the library still holds, so a stored track whose file has
+    /// gone keeps its place among the others.
+    async fn reorder_playlist(
+        &self,
+        playlist_id: &str,
+        seen: &[String],
+        wanted: &[String],
+    ) -> Result<()> {
+        let mut stored = self.store.tracks(playlist_id)?;
+        let held = self.held(&stored);
+        let listed: Vec<Option<&str>> = held
+            .iter()
+            .map(|&index| Some(stored[index].as_str()))
+            .collect();
+        order::confirm(&listed, seen)?;
+        let steps = order::moves(seen, wanted)?;
+        for placement in order::placements(stored.len(), &held, &steps)? {
+            order::move_item(&mut stored, placement.from, placement.to());
+        }
+        self.store.reorder(playlist_id, &stored)
+    }
+}
+
+#[async_trait]
+impl TagEditing for LocalClient {
+    async fn track_tags(&self, track_id: &str) -> Result<TrackTags> {
+        let path = wire::path_from_track_id(track_id)
+            .ok_or_else(|| anyhow!("{track_id} is not a local track id"))?;
+        tags::read(path)
+    }
+
+    async fn set_track_tags(&self, track_id: &str, updated: TrackTags) -> Result<()> {
+        let path = wire::path_from_track_id(track_id)
+            .ok_or_else(|| anyhow!("{track_id} is not a local track id"))?;
+        let year_changed = tags::read(path)?.year != updated.year;
+        let album_tracks = year_changed.then(|| self.album_track_paths(track_id));
+
+        tags::write(path, &updated)?;
+        let mut written = vec![path.to_path_buf()];
+        if let Some(album_tracks) = album_tracks {
+            for sibling in album_tracks.into_iter().filter(|sibling| sibling != path) {
+                tags::write_year(&sibling, &updated.year)?;
+                written.push(sibling);
+            }
+        }
+        // A file written in place leaves its folder's time alone, so the next scan would trust
+        // the old tags. Dropping the rows here is what makes it read them again.
+        self.index.forget(&written);
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl FileDeletion for LocalClient {
+    async fn delete_track_file(&self, track_id: &str) -> Result<()> {
+        let path = wire::path_from_track_id(track_id)
+            .ok_or_else(|| anyhow!("{track_id} is not a local track id"))?;
+
+        self.store.set_starred(Starred::Tracks, track_id, false)?;
+        std::fs::remove_file(path).with_context(|| format!("cannot delete {}", path.display()))?;
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl PlaylistFiles for LocalClient {
+    /// Reads a playlist file, or gathers a whole folder of music. Either way only tracks the
+    /// library already holds go in, so a file the scan never took is counted rather than stored.
+    async fn import_playlist(&self, path: &Path) -> Result<ImportedPlaylist> {
+        let folder = path.is_dir();
+        let (found, skipped) = match folder {
+            true => self.find_files(&audio_files(path)),
+            false => {
+                let bytes = std::fs::read(path)
+                    .with_context(|| format!("cannot read {}", path.display()))?;
+                let beside = path.parent().unwrap_or_else(|| Path::new(""));
+                self.find_files(&m3u::read(&bytes, beside))
+            }
+        };
+        // A folder is named by itself, while a playlist file drops its extension.
+        let named = match folder {
+            true => path.file_name(),
+            false => path.file_stem(),
+        };
+        let name = named
+            .map(|name| name.to_string_lossy().trim().to_owned())
+            .unwrap_or_default();
+        if found.is_empty() {
+            return Ok(ImportedPlaylist {
+                playlist: None,
+                name,
+                skipped,
+            });
+        }
+        let id = self.store.create(&name)?;
+        self.store.extend(&id, &found)?;
+        Ok(ImportedPlaylist {
+            playlist: Some(self.assemble(&id)?.playlist),
+            name,
+            skipped,
+        })
+    }
+
+    async fn export_playlist(&self, playlist_id: &str, path: &Path) -> Result<()> {
+        let tracks = self.listed(&self.store.tracks(playlist_id)?);
+        let folder = path.parent().unwrap_or(Path::new(""));
+        std::fs::write(path, m3u::write(&tracks, folder))
+            .with_context(|| format!("cannot write {}", path.display()))
     }
 }
 
@@ -915,6 +940,21 @@ fn resolve<'a>(known: &HashSet<&'a str>) -> HashMap<PathBuf, &'a str> {
         .collect()
 }
 
+/// Whether `text` holds `query`, which is already lowercase, as `text.to_lowercase()` would.
+/// ASCII text, which is most of a library, is lowercased into `folded`, a buffer one search
+/// reuses for every title, artist and album, so a keystroke allocates nothing for it.
+fn holds(text: &str, query: &str, folded: &mut String) -> bool {
+    match text.is_ascii() {
+        true => {
+            folded.clear();
+            folded.push_str(text);
+            folded.make_ascii_lowercase();
+            folded.contains(query)
+        }
+        false => text.to_lowercase().contains(query),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -926,30 +966,24 @@ mod tests {
         Track {
             id: Some(id.to_owned()),
             name: name.to_owned(),
-            subtitle_len: 0,
             playable: true,
-            artists: artists.to_owned(),
-            artist_refs: vec![ArtistRef {
+            artists: artists.into(),
+            artist_refs: [ArtistRef {
                 name: artists.to_owned(),
                 id: None,
                 channel: false,
-            }],
-            album: album.to_owned(),
-            album_artist: String::new(),
+            }]
+            .into(),
+            album: album.into(),
             album_id: None,
             cover: None,
             duration: Duration::from_secs(180),
             added_at: None,
-            added_by: None,
-            playcount: None,
             popularity: 50,
             explicit: false,
             track_number: 1,
             disc_number: 1,
-            tags: Vec::new(),
-            languages: Vec::new(),
-            credits: Vec::new(),
-            format: None,
+            ..Track::default()
         }
     }
 

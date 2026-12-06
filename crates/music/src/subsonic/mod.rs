@@ -12,9 +12,13 @@ use async_trait::async_trait;
 pub use client::SubsonicClient;
 pub use lyrics::SubsonicLyrics;
 
+use crate::features::{
+    CollectionRadio, Downloads, Keeps, PlainDownloads, Playcounts, PlaylistCovers, PlaylistOrder,
+    PlaylistVisibility, Radio, RadioStations, ServerShares, SmartPlaylists, Transcodes,
+};
 use crate::subsonic::playback::Factory;
 use crate::{
-    Capabilities, Catalog, Library, MusicApi as _, MusicProvider, PlaybackFactory, ProviderSession,
+    Catalog, Features, Library, MusicApi as _, MusicProvider, PlaybackFactory, ProviderSession,
     RadioSeed, Shape, SignIn,
 };
 
@@ -31,6 +35,12 @@ pub struct SubsonicProvider;
 impl SubsonicProvider {
     pub fn new() -> Self {
         Self
+    }
+
+    /// A smaller copy of a Subsonic cover that still covers `edge` physical pixels, for the
+    /// artwork cache. `None` for a url no Subsonic server handed out through this client.
+    pub fn thumbnail_at(cover: &str, edge: u32) -> Option<String> {
+        client::thumbnail_at(cover, edge)
     }
 
     async fn connect(
@@ -62,23 +72,14 @@ impl SubsonicProvider {
             // a fresh sign-in starts on the whole server; a library is chosen afterwards
             library: None,
         })?;
+        let api = Arc::new(client.clone());
         Ok(ProviderSession {
             profile,
-            api: Arc::new(client.clone()),
+            features: features(&api, covers, smart, shares),
+            api,
             playback: Arc::new(Factory::new(client)),
             shape: Shape::Catalog(Catalog::Fixed),
             authenticated: true,
-            capabilities: Capabilities {
-                collection_radio: RADIO_SEEDS,
-                transcode: true,
-                playlist_covers: covers,
-                smart_playlists: smart,
-                playlist_order: true,
-                plain_downloads: true,
-                radio_stations: true,
-                server_shares: shares,
-                ..Capabilities::ALL
-            },
         })
     }
 
@@ -101,24 +102,20 @@ impl SubsonicProvider {
             remembered.library.as_ref().map(|library| library.id),
         )?;
         match client.profile().await {
-            Ok(profile) => Ok(Some(ProviderSession {
-                capabilities: Capabilities {
-                    collection_radio: RADIO_SEEDS,
-                    transcode: true,
-                    playlist_covers: client.takes_playlist_covers().await,
-                    smart_playlists: client.takes_smart_playlists().await,
-                    server_shares: client.takes_shares().await,
-                    playlist_order: true,
-                    plain_downloads: true,
-                    radio_stations: true,
-                    ..Capabilities::ALL
-                },
-                profile,
-                api: Arc::new(client.clone()),
-                playback: Arc::new(Factory::new(client)),
-                shape: Shape::Catalog(Catalog::Fixed),
-                authenticated: true,
-            })),
+            Ok(profile) => {
+                let covers = client.takes_playlist_covers().await;
+                let smart = client.takes_smart_playlists().await;
+                let shares = client.takes_shares().await;
+                let api = Arc::new(client.clone());
+                Ok(Some(ProviderSession {
+                    profile,
+                    features: features(&api, covers, smart, shares),
+                    api,
+                    playback: Arc::new(Factory::new(client)),
+                    shape: Shape::Catalog(Catalog::Fixed),
+                    authenticated: true,
+                }))
+            }
             Err(error) if crate::trouble::offline(&format!("{error:#}")) => Err(error),
             Err(error) => {
                 log::warn!("subsonic: the stored session is no longer usable: {error:#}");
@@ -126,6 +123,25 @@ impl SubsonicProvider {
             }
         }
     }
+}
+
+/// What a Subsonic account offers. Playlist covers, smart playlists and share links depend on
+/// the server, so the sign-in asks it first and passes the answers in.
+fn features(client: &Arc<SubsonicClient>, covers: bool, smart: bool, shares: bool) -> Features {
+    Features::default()
+        .with::<dyn Radio>(client.clone())
+        .with::<dyn CollectionRadio>(client.clone())
+        .with::<dyn PlaylistOrder>(client.clone())
+        .with::<dyn PlaylistVisibility>(client.clone())
+        .with::<dyn RadioStations>(client.clone())
+        .with_if::<dyn PlaylistCovers>(covers, || client.clone())
+        .with_if::<dyn SmartPlaylists>(smart, || client.clone())
+        .with_if::<dyn ServerShares>(shares, || client.clone())
+        .fact(Playcounts)
+        .fact(Transcodes)
+        .fact(Keeps)
+        .fact(Downloads)
+        .fact(PlainDownloads)
 }
 
 /// The library the stored account reads, when it is scoped to one. The picker names the

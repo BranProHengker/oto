@@ -14,10 +14,11 @@ use anyhow::{Context as _, Result};
 use async_trait::async_trait;
 
 use crate::deezer::playback::Factory;
+use crate::features::{CollectionRadio, Downloads, Keeps, PlaylistCovers, Qualities, Radio};
 use crate::{
-    AccountChoice, AccountChoices, AccountKind, Capabilities, InputSource, MusicApi as _,
-    MusicProvider, PlaybackFactory, PromptSink, ProviderSession, RadioSeed, Shape, SignIn,
-    SignInPrompt, WebSignIn,
+    AccountChoice, AccountChoices, AccountKind, Features, InputSource, MusicApi as _,
+    MusicProvider, PlaybackFactory, PromptSink, ProviderSession, Shape, SignIn, SignInPrompt,
+    WebSignIn,
 };
 
 pub use auth::arl;
@@ -41,6 +42,12 @@ pub struct DeezerProvider;
 impl DeezerProvider {
     pub fn new() -> Self {
         Self
+    }
+
+    /// A smaller copy of a Deezer cover that still covers `edge` physical pixels, for the
+    /// artwork cache. `None` for a url Deezer's image server did not hand out.
+    pub fn thumbnail_at(cover: &str, edge: u32) -> Option<String> {
+        wire::thumbnail_at(cover, edge)
     }
 
     /// Signs in with pasted or captured cookies. An account on a family plan asks which of
@@ -91,19 +98,20 @@ impl DeezerProvider {
 }
 
 fn session(client: DeezerClient, profile: crate::UserProfile) -> ProviderSession {
+    let api = Arc::new(client.clone());
     ProviderSession {
         profile,
-        api: Arc::new(client.clone()),
         playback: Arc::new(Factory::new(client)),
         shape: Shape::Saved,
         authenticated: true,
-        capabilities: Capabilities {
-            collection_radio: &[RadioSeed::Artist],
-            playcounts: false,
-            playlist_covers: true,
-            qualities: client::QUALITIES,
-            ..Capabilities::ALL
-        },
+        features: Features::default()
+            .with::<dyn Radio>(api.clone())
+            .with::<dyn CollectionRadio>(api.clone())
+            .with::<dyn PlaylistCovers>(api.clone())
+            .fact(Keeps)
+            .fact(Downloads)
+            .fact(Qualities(client::QUALITIES)),
+        api,
     }
 }
 

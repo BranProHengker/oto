@@ -104,7 +104,8 @@ impl Toast {
         self
     }
 
-    /// A muted line below the message, wrapping rather than truncating, such as why it failed.
+    /// A muted line below the message, such as why it failed. It wraps for up to six lines and
+    /// ends in an ellipsis past that, while screen readers still hear all of it.
     pub fn detail(mut self, detail: impl Into<SharedString>) -> Self {
         self.detail = Some(detail.into());
         self
@@ -246,8 +247,8 @@ impl RenderOnce for Toast {
         // runs inside carry no nodes of their own.
         let name = message.clone();
         // the percentage drawn beside a progress ring is read after the detail
-        let percent = progress
-            .map(|done| i18n::t!("toast-percent", percent = (done * 100.).floor() as usize));
+        let percent =
+            progress.map(|done| i18n::t!("unit-percent", value = (done * 100.).floor() as usize));
         let about = match (detail.clone(), percent) {
             (Some(detail), Some(percent)) => {
                 Some(SharedString::from(format!("{detail}, {percent}")))
@@ -382,8 +383,8 @@ impl RenderOnce for Toast {
                 .flex_none()
                 .text_color(theme.muted_foreground)
                 .child(i18n::t!(
-                    "toast-percent",
-                    percent = (done * 100.).floor() as usize
+                    "unit-percent",
+                    value = (done * 100.).floor() as usize
                 ))
         });
         let text_at = usize::from(leading.is_some());

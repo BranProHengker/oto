@@ -5,6 +5,7 @@ use gpui::{
 };
 use i18n::t;
 use music::Playlist;
+use music::features::PlaylistCovers;
 use state::{Addition, CoverEdit, Leaving, Outcome, Shelf, Sonora, Toasts, cover_problem};
 use ui::{ActiveTheme as _, Artwork, Button, Modal, PinKind, TabBar};
 use ui::{Dismiss, FORM_CONTEXT, Field, Form, Input, Submit};
@@ -289,8 +290,8 @@ impl PlaylistEditor {
         let covers = Sonora::global(cx)
             .session
             .read(cx)
-            .capabilities_of(Shelf::of(&playlist.id))
-            .playlist_covers;
+            .features_of(Shelf::of(&playlist.id))
+            .has::<dyn PlaylistCovers>();
         let removable = self.cover != CoverEdit::Remove;
         div()
             .flex()

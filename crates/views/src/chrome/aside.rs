@@ -9,10 +9,11 @@ use gpui::accesskit::{Role, Toggled};
 use gpui::{
     Animation, AnimationExt as _, App, Bounds, Context, Div, DragMoveEvent, Entity, ExternalPaths,
     FontWeight, MouseDownEvent, MouseUpEvent, Pixels, Point, Render, ScrollHandle, ScrollStrategy,
-    SharedString, Size, SpringConfig, SpringState, StyledText, Task, UniformListScrollHandle,
-    Window, canvas, div, ease_in_out, px, relative, size, svg, uniform_list,
+    SharedString, Size, SpringConfig, SpringState, Task, UniformListScrollHandle, Window, canvas,
+    div, ease_in_out, px, relative, size, svg, uniform_list,
 };
 use i18n::t;
+use music::features::Radio;
 use music::{
     CodeLine, CodeOrigin, CodeToken, Contributor, RadioSeed, Shape, TokenRole, Track, Voice,
 };
@@ -23,9 +24,9 @@ use state::{
     RomanizationScripts, RomanizationStyle, Shelf, SideTab, Sonora, Whence,
 };
 use ui::{
-    ActiveTheme as _, Avatar, Button, Card, DraggedPin, Edge, Glowing as _, Initials, Menu,
-    MenuItem, Motion, Motioned as _, PREFETCH_REACH, Perch, Pin, Pinnable as _, Popup, Scrollbar,
-    Scroller, Spot, Springs, Tails as _, Text, Tipped as _, Vacancy, drop_gap, drop_marker,
+    ActiveTheme as _, Avatar, Button, Card, ClippedText, DraggedPin, Edge, Glowing as _, Initials,
+    Menu, MenuItem, Motion, Motioned as _, PREFETCH_REACH, Perch, Pin, Pinnable as _, Popup,
+    Scrollbar, Scroller, Spot, Springs, Tails as _, Text, Vacancy, drop_gap, drop_marker,
     ease_out_cubic, ease_out_expo, eyebrow, faint, mix, prefetch, snapped, vacant,
 };
 use unicode_bidi::{BidiClass, Direction};
@@ -105,6 +106,9 @@ const SETTLE: std::time::Duration = std::time::Duration::from_secs(4);
 const AWAY: std::time::Duration = std::time::Duration::from_secs(1);
 /// How far the place a put verse belongs may drift, in pixels, before the sheet is put again.
 const PUT_REST: f32 = 0.5;
+/// How many frames in a row the panel asks for to measure a list its last frame left without
+/// bounds, so one laid out with no room never draws every frame waiting for some.
+const REMEASURE: u8 = 4;
 /// How long before the song ends a plain sheet scrolling along with it reaches its end.
 const PLAIN_TAIL: std::time::Duration = std::time::Duration::from_secs(10);
 /// How far a scrolling plain sheet may move between frames, in pixels, and still count as its
@@ -257,6 +261,8 @@ pub(crate) struct Aside {
     lyrics_menu: Option<Point<Pixels>>,
     track_menu: ItemMenu,
     drop_gap: Option<usize>,
+    /// The queue row being dragged, kept so a release outside the panel can remove it.
+    dragged_queue: Option<(Spot, DraggedPin)>,
     scroll: UniformListScrollHandle,
     scrollbar: Entity<Scrollbar>,
     past_len: usize,
@@ -300,11 +306,26 @@ pub(crate) struct Aside {
     /// Set once the sheet has been laid out, and taken by the next render, so rows are only stood
     /// in for while the bounds the scroll handle holds are the last frame's.
     laid: Rc<Cell<bool>>,
+    /// What the render could not measure, which the layout of its frame asks another frame for.
+    remeasure: Rc<Remeasure>,
+    /// Whether the panel is drawn anywhere. A hidden one leaves the position, playback and the
+    /// lyrics alone, and draws once as it shows again to catch up with them.
+    shown: bool,
     sheet_layout: Option<SheetLayout>,
     /// Which rows this frame drew with nothing about them in motion, by row.
     settled: Vec<bool>,
     /// The same for the frame before, which the scroll handle's bounds describe.
     was_settled: Vec<bool>,
+}
+
+/// What a render of the panel found it could not measure yet, which the layout of the same frame
+/// answers by asking for one more, a few times in a row at most.
+#[derive(Default)]
+struct Remeasure {
+    /// Set by a render that found a list without bounds, and taken by the layout after it.
+    wanted: Cell<bool>,
+    /// How many frames in a row were asked for, cleared by a render that measured everything.
+    asked: Cell<u8>,
 }
 
 impl Aside {
@@ -324,30 +345,39 @@ impl Aside {
                 this.track_menu.reset(cx);
                 this.context_menu = None;
             }
-            cx.notify();
+            this.redraw(cx);
         })
         .detach();
-        cx.observe(&playback, |_, _, cx| cx.notify()).detach();
+        cx.observe(&playback, |this, _, cx| this.redraw(cx))
+            .detach();
         // only the lyrics follow the position as it moves (including dual preview)
         let ticks = playback.read(cx).ticks().clone();
         cx.observe(&ticks, |this, _, cx| {
             if this.tab == SideTab::Lyrics || this.settings.read(cx).dual_preview() {
-                cx.notify();
+                this.redraw(cx);
             }
         })
         .detach();
         let chrome = Chrome::entity(cx);
-        cx.observe(&chrome, |_, _, cx| cx.notify()).detach();
+        cx.observe(&chrome, |this, _, cx| this.redraw(cx)).detach();
 
         let me = cx.entity_id();
         let scroll = UniformListScrollHandle::new();
         let scrollbar =
             cx.new(|_| Scrollbar::new(scroll.0.borrow().base_handle.clone()).watching(me));
         let playlist_scrollbar = cx.new(|_| Scrollbar::inset().watching(me));
+        let library = Sonora::global(cx).library.clone();
+        cx.observe(&library, |this, _, cx| {
+            if this.context_menu.is_some() {
+                this.redraw(cx);
+            }
+        })
+        .detach();
         let lyrics = Sonora::global(cx).lyrics.clone();
-        cx.observe(&lyrics, |_, _, cx| cx.notify()).detach();
+        cx.observe(&lyrics, |this, _, cx| this.redraw(cx)).detach();
         let settings = Sonora::global(cx).settings.clone();
-        cx.observe(&settings, |_, _, cx| cx.notify()).detach();
+        cx.observe(&settings, |this, _, cx| this.redraw(cx))
+            .detach();
         let verse_bar = cx.new(|_| {
             Scrollbar::new(ScrollHandle::new())
                 .spring(Springs::LYRICS_SCROLL)
@@ -376,6 +406,7 @@ impl Aside {
             context_menu: None,
             track_menu: ItemMenu::new(playlist_scrollbar, cx),
             drop_gap: None,
+            dragged_queue: None,
             scroll,
             scrollbar,
             past_len: 0,
@@ -416,6 +447,8 @@ impl Aside {
             credit: None,
             lyrics_menu: None,
             laid: Rc::new(Cell::new(false)),
+            remeasure: Rc::default(),
+            shown: true,
             sheet_layout: None,
             settled: Vec::new(),
             was_settled: Vec::new(),
@@ -424,6 +457,26 @@ impl Aside {
 
     pub(crate) fn strip(&mut self) {
         self.titled = false;
+    }
+
+    /// Says whether the panel is drawn anywhere. A hidden one stops redrawing as the position,
+    /// playback and the lyrics move, and draws as it shows again to catch up with them.
+    pub(crate) fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
+        if self.shown == shown {
+            return;
+        }
+        self.shown = shown;
+        if shown {
+            self.remeasure.asked.set(0);
+            cx.notify();
+        }
+    }
+
+    /// Draws the panel again for something it shows, but only while it is drawn anywhere.
+    fn redraw(&mut self, cx: &mut Context<Self>) {
+        if self.shown {
+            cx.notify();
+        }
     }
 
     /// Whether a track menu is open over the panel, which keeps the fullscreen chrome awake.
@@ -754,6 +807,29 @@ impl Aside {
         cx.notify();
     }
 
+    /// Removes the dragged row only if it was released past the panel, away from any place that
+    /// takes it, and still names the same occurrence in Sonora's queue.
+    fn remove_dragged(&mut self, cx: &mut Context<Self>) {
+        let Some((spot, dragged)) = self.dragged_queue.take() else {
+            return;
+        };
+        if !cx.has_active_drag() || !dragged.discards() {
+            return;
+        }
+        let queue = self.queue.read(cx);
+        if queue.revision() != spot.revision {
+            return;
+        }
+        let Some(uid) = queue
+            .uid(QueuePosition::Upcoming(spot.index))
+            .map(str::to_owned)
+        else {
+            return;
+        };
+        self.playback
+            .update(cx, |playback, cx| playback.remove_queued(&uid, cx));
+    }
+
     fn open_lyrics_menu(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
         self.context_menu = None;
         self.lyrics_menu = Some(position);
@@ -806,6 +882,7 @@ impl Aside {
             (None, _) => index.to_string(),
         };
         let added = track
+            .meta
             .added_by
             .as_deref()
             .filter(|added| queued && !added.name.is_empty() && added.name != added.id);
@@ -823,7 +900,7 @@ impl Aside {
             SharedString::from(track.name.clone()),
         )
         .aria_description(about)
-        .cover(track.cover.clone())
+        .cover(track.cover.as_deref().map(str::to_owned))
         // A row with nothing under its title, as a radio station's is, keeps it centred
         .when(!track.artists.is_empty() || added.is_some(), |card| {
             card.bare_meta(
@@ -835,7 +912,7 @@ impl Aside {
                     .child(
                         crate::shared::cells::artist_links(
                             SharedString::from(format!("queue-track-artist-{key}")),
-                            track.artist_refs.clone(),
+                            &track.artist_refs,
                             track.artists.clone(),
                             theme.muted_foreground,
                         )
@@ -1242,7 +1319,11 @@ impl Aside {
                         // Only where a station exists to keep the queue going, and never under
                         // an internet radio station, which has no end for it to follow.
                         .when(
-                            Sonora::global(cx).session.read(cx).capabilities().radio
+                            Sonora::global(cx)
+                                .session
+                                .read(cx)
+                                .features_of(Shelf::Streaming)
+                                .has::<dyn Radio>()
                                 && !self.playback.read(cx).listen_mode().live(),
                             |this| {
                                 this.child(
@@ -1629,7 +1710,7 @@ impl Aside {
                 let full = scroll.bounds().size.height;
                 let view = self.shown(scroll.bounds(), window, cx);
                 if hazing && scroll.bounds_for_item(0).is_none() {
-                    window.request_animation_frame();
+                    self.remeasure.wanted.set(true);
                 }
                 let mut rendered = Vec::with_capacity(match code_sheet.is_some() {
                     true => code_lyric_row_count(lines) + 2,
@@ -2383,7 +2464,7 @@ impl Aside {
             (None, LyricsState::Idle) => vec![empty("lyrics-idle", cx)],
             (None, LyricsState::Loading) => vec![empty("lyrics-loading", cx)],
             (None, LyricsState::Instrumental) => {
-                vec![wordless("lyrics-instrumental", "icons/guitar.svg")]
+                vec![wordless("lyrics-instrumental", "icons/audio-lines.svg")]
             }
             (None, LyricsState::Missing) => {
                 vec![wordless("lyrics-missing", "icons/mic-off.svg")]
@@ -2502,6 +2583,25 @@ impl Aside {
         }
     }
 
+    /// An empty element over the whole panel that, once its frame is laid out with room for the
+    /// panel, asks for one more frame to measure what the render could not. It asks at most
+    /// `REMEASURE` frames in a row, and none for a panel laid out with no room at all.
+    fn remeasurer(&self) -> impl IntoElement {
+        let remeasure = self.remeasure.clone();
+        canvas(
+            move |bounds, window, _| {
+                let asked = remeasure.asked.get();
+                if remeasure.wanted.take() && !bounds.is_empty() && asked < REMEASURE {
+                    remeasure.asked.set(asked + 1);
+                    window.request_animation_frame();
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full()
+    }
+
     /// An empty element that marks the sheet as laid out once the frame it renders in has been.
     fn witness(&self) -> impl IntoElement {
         let laid = self.laid.clone();
@@ -2514,7 +2614,7 @@ impl Aside {
         let scroll = self.verse_bar.read(cx).scroll().clone();
         let view = self.shown(scroll.bounds(), window, cx).size.height;
         if view <= px(0.) {
-            window.request_animation_frame();
+            self.remeasure.wanted.set(true);
             return (px(REST), px(REST));
         }
         let tail = count
@@ -2715,7 +2815,7 @@ impl Aside {
 
         let viewport = self.scroll.0.borrow().base_handle.bounds().size.height;
         if viewport <= px(0.) {
-            window.request_animation_frame();
+            self.remeasure.wanted.set(true);
             return;
         }
 
@@ -2866,6 +2966,7 @@ impl Aside {
 
 impl Render for Aside {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.remeasure.wanted.set(false);
         self.scrollbar.read(cx).sync();
         let listing = self.playback.read(cx).shown_queue(cx);
         let sections = listing.sections.clone();
@@ -2873,6 +2974,7 @@ impl Render for Aside {
         let empty = sections.is_empty();
         if !cx.has_active_drag() {
             self.drop_gap = None;
+            self.dragged_queue = None;
         }
 
         if self.past_len != sections.past {
@@ -2890,7 +2992,7 @@ impl Render for Aside {
             self.pin(&sections, window, cx);
         }
 
-        div()
+        let aside = div()
             .id("aside")
             .role(Role::Complementary)
             .aria_label(match self.tab {
@@ -2903,11 +3005,29 @@ impl Render for Aside {
             .size_full()
             .min_h_0()
             .min_w_0()
-            .on_drag_move(cx.listener(|this, _: &DragMoveEvent<DraggedPin>, _, cx| {
-                if this.drop_gap.take().is_some() {
-                    cx.notify();
-                }
-            }))
+            .on_drag_move(
+                cx.listener(move |this, event: &DragMoveEvent<DraggedPin>, _, cx| {
+                    if this.drop_gap.take().is_some() {
+                        cx.notify();
+                    }
+                    let dragged = event.drag(cx);
+                    let spot = dragged.spot(QUEUE).filter(|spot| {
+                        !remote
+                            && this.tab == SideTab::Queue
+                            && this.queue.read(cx).revision() == spot.revision
+                    });
+                    this.dragged_queue = spot.map(|spot| (spot, dragged.clone()));
+                    dragged.mark_discard(
+                        spot.is_some() && !event.bounds.contains(&event.event.position),
+                    );
+                }),
+            )
+            .when(self.tab == SideTab::Queue && !remote, |this| {
+                this.on_mouse_up_out(
+                    gpui::MouseButton::Left,
+                    cx.listener(|this, _, _, cx| this.remove_dragged(cx)),
+                )
+            })
             .on_drag_move(
                 cx.listener(|this, _: &DragMoveEvent<ExternalPaths>, _, cx| {
                     if this.drop_gap.take().is_some() {
@@ -2977,7 +3097,11 @@ impl Render for Aside {
                     }),
             )
             .children(self.menu(cx))
-            .children(self.lyrics_popup(window, cx))
+            .children(self.lyrics_popup(window, cx));
+        if !self.remeasure.wanted.get() {
+            self.remeasure.asked.set(0);
+        }
+        aside.child(self.remeasurer())
     }
 }
 
@@ -3014,8 +3138,6 @@ fn track_place(sections: &Sections, position: QueuePosition) -> (usize, usize) {
 
 fn source_link(name: SharedString, to: Destination, cx: &App) -> impl IntoElement {
     let theme = *cx.theme();
-    let text = StyledText::new(name.clone());
-    let layout = text.layout().clone();
 
     div()
         .id("queue-source")
@@ -3031,8 +3153,7 @@ fn source_link(name: SharedString, to: Destination, cx: &App) -> impl IntoElemen
         .cursor_pointer()
         .hover(|style| style.underline())
         .link(to)
-        .child(text)
-        .tip_clipped(name, layout, Perch::Above)
+        .child(ClippedText::new("name", name).perch(Perch::Above))
         .glowed_text(theme.muted_foreground, theme.foreground)
 }
 

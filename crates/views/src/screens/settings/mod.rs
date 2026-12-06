@@ -14,8 +14,8 @@ use input::SEARCH_CONTEXT;
 use music::SignInPrompt;
 use router::{Destination, SettingsPage, SettingsTab, navigate};
 use state::{
-    AiPreset, AppSettings, CodeAnimation, CodeDialect, Drm, Equalizer, Io, Lyrics, Outputs,
-    Playback, Scan, Scrobbling, Session, SessionState, Sleep, Soloist, Sonora, Updates,
+    AiPreset, AppSettings, Drm, Equalizer, Io, Lyrics, Outputs, Playback, Scan, Scrobbling,
+    Session, SessionState, Sleep, Soloist, Sonora, Updates,
 };
 use ui::{
     Activate, ActiveTheme as _, Card, Cascade, Deck, Dismiss, Dropdown, Input, Lazy, Popovers,
@@ -82,6 +82,7 @@ const STORAGE_POLL: Duration = Duration::from_secs(2);
 enum Slot {
     Accounts,
     AccountsLink,
+    LaunchAtLogin,
     LocalFolder,
     /// The row that opens the radio stations page, saying how many stations there are.
     RadioLink,
@@ -1039,6 +1040,10 @@ impl SettingsView {
     fn slot_meta(&self, slot: Slot, cx: &App) -> Option<(SharedString, SharedString)> {
         let meta = match slot {
             Slot::Folders | Slot::Stations | Slot::AccountsLink => return None,
+            Slot::LaunchAtLogin => (
+                t!("settings-launch-at-login"),
+                t!("settings-launch-at-login-detail"),
+            ),
             Slot::Startup => (t!("settings-startup"), t!("settings-startup-detail")),
             Slot::Provider => (t!("settings-provider"), t!("settings-provider-detail")),
             Slot::Entries => (t!("settings-entries"), t!("settings-entries-detail")),
@@ -1356,6 +1361,8 @@ impl SettingsView {
                     "settings-discord-show-paused-detail",
                     "settings-discord-anonymous",
                     "settings-discord-anonymous-detail",
+                    "settings-discord-show-album",
+                    "settings-discord-show-album-detail",
                     "settings-discord-upload-covers",
                     "settings-discord-upload-covers-detail",
                     "settings-artwork-for-local-files",
@@ -1394,6 +1401,7 @@ impl SettingsView {
     /// Builds the slot's row or cards when its group is visible or needs measuring.
     fn slot_element(&self, slot: Slot, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         match slot {
+            Slot::LaunchAtLogin => self.launch_at_login_row(cx),
             Slot::Startup => self.startup_row(cx),
             Slot::Provider => self.provider_row(cx),
             Slot::Entries => self.entries_row(cx),
@@ -2030,7 +2038,7 @@ impl Render for SettingsView {
         )
         .track_focus(&self.focus)
         // the user taking the page in hand lets go of whatever it was holding in view
-        .on_scroll_wheel(cx.listener(|this, _, _, _| this.reveal = None))
+        .on_scroll(cx.listener(|this, _, _, _| this.reveal = None))
         .capture_any_mouse_down(cx.listener(|this, _, _, _| this.reveal = None))
         // an action stops where it is handled unless told to go on, so an escape with nothing
         // to close here goes on to the workspace

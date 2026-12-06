@@ -1,6 +1,7 @@
 use anyhow::{Context as _, Result, bail};
 
 use crate::MusicApi;
+use crate::features::SmartPlaylists as _;
 use crate::smart::{RuleGroup, SmartPlaylistUpdate, SmartRules};
 use crate::subsonic::{SubsonicClient, auth};
 
