@@ -7,6 +7,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.3.9] - 2026-12-06
+
 ### Added
 
 - Launch Oto automatically when you log in to your computer from **Settings -> General**.
