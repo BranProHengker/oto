@@ -28,8 +28,8 @@ use async_trait::async_trait;
 
 use crate::apple::playback::Factory;
 use crate::features::{
-    Downloads, EditableLibrary, Keeps, NewReleases, Pins, PlaylistArrival, Qualities, Radio,
-    SongArrival,
+    Downloads, EditableLibrary, Keeps, NewReleases, Pins, PlaylistArrival, PlaylistOrder,
+    PublicService, Qualities, Radio, ServiceIds, SongArrival,
 };
 use crate::{
     Arrival, Catalog, Features, InputSource, MusicApi as _, MusicProvider, PromptSink,
@@ -125,6 +125,7 @@ fn session(client: AppleClient, profile: crate::UserProfile) -> ProviderSession 
         log::warn!("apple: no widevine module is here yet, so tracks cannot be decrypted");
     }
     let api = Arc::new(client.clone());
+    let marks = Arc::new(ai::Marks::new(client.http().clone()));
     ProviderSession {
         profile,
         playback: Arc::new(Factory::new(client)),
@@ -145,12 +146,18 @@ fn session(client: AppleClient, profile: crate::UserProfile) -> ProviderSession 
             .with::<dyn NewReleases>(api.clone())
             .with::<dyn Pins>(api.clone())
             .with::<dyn EditableLibrary>(api.clone())
+            .with::<dyn PlaylistOrder>(api.clone())
             .with::<dyn crate::features::PlaylistVisibility>(api.clone())
+            .with::<dyn AiMarks>(marks)
             .fact(Keeps)
             .fact(Downloads)
             .fact(Qualities(stream::QUALITIES))
             .fact(SongArrival(Arrival::NewestFirst))
-            .fact(PlaylistArrival(Arrival::OldestFirst)),
+            .fact(PlaylistArrival(Arrival::OldestFirst))
+            .fact(PublicService {
+                domain: "music.apple.com",
+                ids: ServiceIds::Page,
+            }),
         api,
     }
 }

@@ -10,7 +10,7 @@ const APP_ICON: &str = "brand/sonora.svg";
 #[cfg(target_os = "macos")]
 const APP_ICON_SVG: &[u8] = include_bytes!("../../../assets/macos/sonora.svg");
 #[cfg(target_os = "windows")]
-const APP_ICON_SVG: &[u8] = include_bytes!("../../../assets/windows/sonora.svg");
+const APP_ICON_SVG: &[u8] = include_bytes!("../../../assets/windows/oto.svg");
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 const APP_ICON_SVG: &[u8] = include_bytes!("../../../assets/linux/oto.svg");
 

@@ -664,6 +664,10 @@ impl Root {
     /// on any screen. Otherwise it leaves fullscreen, and on a settings page it closes an open
     /// menu or dialog, then clears the search. It never leaves settings.
     fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.powerbar.read(cx).is_open() {
+            self.powerbar.update(cx, |bar, cx| bar.close(window, cx));
+            return;
+        }
         let typing = window
             .context_stack()
             .iter()

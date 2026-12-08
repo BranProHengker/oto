@@ -49,6 +49,8 @@ const ARTIST_NAMES: &[&str] = &[
     "cover.webp",
 ];
 
+const BANNER_NAMES: &[&str] = &["banner.jpg", "banner.jpeg", "banner.png", "banner.webp"];
+
 /// The cache folder that pictures taken out of tags are copied into, named by their hash.
 const EMBEDDED_COVERS: &str = "local-covers";
 /// How long a picture taken out of tags is kept after a file last took it out, before a scan may
@@ -247,16 +249,18 @@ fn infer_from_stem(stem: &str) -> (Option<String>, Option<String>) {
             if right.chars().all(|c| c.is_ascii_digit()) {
                 return (Some(left.to_owned()), None);
             }
-            let title = numbered(left).unwrap_or_else(|| left.to_owned());
+            let title = numbered(left).map_or_else(|| left.to_owned(), |(_, title)| title);
             return (Some(title), Some(right.to_owned()));
         }
     }
     numbered(stem)
-        .map(|title| (Some(title), None))
+        .map(|(_, title)| (Some(title), None))
         .unwrap_or((None, None))
 }
 
-fn numbered(stem: &str) -> Option<String> {
+/// Splits a leading track number of up to three digits off a file name, as in `11 - Title` or
+/// `03. Title`, and answers the number and the title after it.
+fn numbered(stem: &str) -> Option<(u32, String)> {
     let stem = stem.trim();
     for sep in [".", " - ", " \u{2013} ", " \u{2014} ", " \u{ff0d} "] {
         if let Some((digits, rest)) = stem.split_once(sep)
@@ -266,7 +270,7 @@ fn numbered(stem: &str) -> Option<String> {
         {
             let rest = rest.trim();
             if !rest.is_empty() {
-                return Some(rest.to_owned());
+                return Some((digits.parse().ok()?, rest.to_owned()));
             }
         }
     }
@@ -283,7 +287,9 @@ pub struct Tagged {
     pub album_artist: Option<String>,
     /// The individual album artists, empty when no album artist is tagged.
     pub album_artists: Vec<ArtistRef>,
-    pub year: Option<i32>,
+    /// The year the tags date the track by, 0 when they give none. Not an `Option`, so a row an
+    /// older build stored without a year is read again and picks up a full date it missed.
+    pub year: i32,
     /// The release type the tags name, `None` when they name neither a type nor a compilation.
     pub release: Option<ReleaseType>,
     /// The record label the tags name, empty when they name none.
@@ -616,6 +622,7 @@ pub fn track_from_file(
                 .filter(|n| *n > 0)
         })
         .or_else(|| lenient.as_ref().and_then(|l| l.track_number))
+        .or_else(|| numbered(&file_stem(path)).map(|(number, _)| number))
         .unwrap_or(0);
 
     let disc_number = tag
@@ -654,7 +661,8 @@ pub fn track_from_file(
         .map(|date| date.year as i32)
         .filter(|year| *year > 0)
         .or_else(|| fallback.as_ref().and_then(|fb| fb.year))
-        .or_else(|| lenient.as_ref().and_then(|l| l.year));
+        .or_else(|| lenient.as_ref().and_then(|l| l.year))
+        .unwrap_or(0);
 
     let release = match tag {
         Some(tag) => release_type(
@@ -835,11 +843,38 @@ pub fn artist_cover(dir: &Path) -> Option<String> {
     beside(dir, ARTIST_NAMES)
 }
 
+/// The artist banner in `dir`, matching [`BANNER_NAMES`] case-insensitively.
+pub fn artist_banner(dir: &Path) -> Option<String> {
+    beside_ignore_case(dir, BANNER_NAMES)
+}
+
 fn beside(dir: &Path, names: &[&str]) -> Option<String> {
     names
         .iter()
         .map(|name| dir.join(name))
         .find(|candidate| candidate.is_file())
+        .map(|candidate| format!("file://{}", candidate.display()))
+}
+
+fn beside_ignore_case(dir: &Path, names: &[&str]) -> Option<String> {
+    if let Some(exact) = beside(dir, names) {
+        return Some(exact);
+    }
+    let entries: Vec<PathBuf> = std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_file())
+        .collect();
+    names
+        .iter()
+        .find_map(|wanted| {
+            entries.iter().find(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.eq_ignore_ascii_case(wanted))
+            })
+        })
         .map(|candidate| format!("file://{}", candidate.display()))
 }
 
@@ -1081,7 +1116,7 @@ mod tests {
             "track": { "name": "Blue Monday", "artists": "New Order, Arthur Baker" },
             "album_artist": "New Order",
             "album_artists": [],
-            "year": null,
+            "year": 0,
             "release": null,
             "label": "",
         });
@@ -1117,6 +1152,29 @@ mod tests {
         let (title, artist) = infer_from_stem("Bohemian Rhapsody - 01");
         assert_eq!(title.as_deref(), Some("Bohemian Rhapsody"));
         assert_eq!(artist, None);
+    }
+
+    #[test]
+    fn a_file_without_a_track_tag_takes_its_number_from_its_name() {
+        let dir = scratch("sonora-wire-test-track-number");
+        let tagged = |name: &str, comments: &[&str]| {
+            let path = dir.join(name);
+            crate::local::tags::tests::flac(&path, comments);
+            track_from_file(&path, None, None, &dir).unwrap().track
+        };
+
+        let untagged = tagged(
+            "11 - Ain't She Sweet (Remastered).flac",
+            &["TITLE=Ain't She Sweet (Remastered)", "ALBUM=Anthology 1"],
+        );
+        assert_eq!(untagged.track_number, 11);
+
+        let tagged = tagged(
+            "11 - Free As A Bird.flac",
+            &["TITLE=Free As A Bird", "TRACKNUMBER=2"],
+        );
+        assert_eq!(tagged.track_number, 2);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

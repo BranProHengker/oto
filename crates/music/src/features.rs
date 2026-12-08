@@ -255,6 +255,15 @@ pub trait SkipSegments: Send + Sync {
     async fn skip_segments(&self, track_id: &str) -> Result<Vec<SkipSegment>>;
 }
 
+/// The service marks songs made by AI, so the queue can leave them out when the listener asks
+/// for that.
+#[async_trait]
+pub trait AiMarks: Send + Sync {
+    /// The ids of those `tracks` the service marks as made by AI. Every track is this
+    /// provider's. A track the service says nothing about counts as made by people.
+    async fn made_by_ai(&self, tracks: &[Track]) -> Result<Vec<String>>;
+}
+
 /// Tracks carry a play count worth a column of its own.
 pub struct Playcounts;
 
@@ -289,6 +298,28 @@ pub struct SongArrival(pub Arrival);
 /// playlist keeps the order its curator gave it.
 pub struct PlaylistArrival(pub Arrival);
 
+/// The provider is a public streaming service, so a scrobbled listen can name the service and
+/// link to the track's page. A library of the listener's own, on disk or on their own server,
+/// leaves it out, since ListenBrainz asks that such a listen name no service.
+pub struct PublicService {
+    /// The service's canonical domain, the way ListenBrainz names services, such as
+    /// `spotify.com`.
+    pub domain: &'static str,
+    /// Which of the service's own ids a listen carries beside the track's page.
+    pub ids: ServiceIds,
+}
+
+/// The ids of a [`PublicService`] that ListenBrainz keeps apart from the page of a listen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ServiceIds {
+    /// Only the page.
+    Page,
+    /// Spotify's links to the track, its album and its artists.
+    Spotify,
+    /// The YouTube video id, which is the track's own id.
+    YouTube,
+}
+
 impl Feature for dyn Radio {}
 impl Feature for dyn CollectionRadio {}
 impl Feature for dyn NewReleases {}
@@ -304,6 +335,7 @@ impl Feature for dyn TagEditing {}
 impl Feature for dyn FileDeletion {}
 impl Feature for dyn PlaylistFiles {}
 impl Feature for dyn SkipSegments {}
+impl Feature for dyn AiMarks {}
 impl Feature for Playcounts {}
 impl Feature for Transcodes {}
 impl Feature for Keeps {}
@@ -313,3 +345,4 @@ impl Feature for Qualities {}
 impl Feature for DownloadGap {}
 impl Feature for SongArrival {}
 impl Feature for PlaylistArrival {}
+impl Feature for PublicService {}

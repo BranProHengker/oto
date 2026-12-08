@@ -7,6 +7,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.3.10] - 2026-12-08
+
+### Added
+
+- Add **Block AI music** under **Settings -> Playback** to filter AI-marked tracks from queues and radios across Spotify, Apple Music, Deezer, Tidal, YouTube Music, and community blocklists.
+- Add artist banner discovery, release year tags/indexing, newest-first local artist album sorting, custom tag fields on smart playlists, playlist track ordering preservation across providers, and opening local folders or `.m3u`/`.m3u8` playlists directly.
+- Add MusicBrainz/ListenBrainz/ISRC metadata enrichment to scrobbling, clickable Discord Rich Presence links, cover image URL copying, and output device routing improvements for Soloist.
+
+### Changed
+
+- Keep player/workspace buttons interactive and command-modified shortcuts (track switching, volume, mute, repeat, etc.) working while searching in Quick Search (`Ctrl+K`), Search, or Page Filter.
+- Reconcile Fullscreen controls auto-hide behavior and blur transitions between the dock, panel pill, and exit button (`Always shown` now keeps the exit control visible, and entry resets stale hover-exit state).
+- Update Windows executable resource metadata, icon (`oto.ico` / `oto.svg`), window title, and system tray tooltip to use **Oto** branding while preserving all Oto features.
+
 ## [2.3.9] - 2026-12-06
 
 ### Added

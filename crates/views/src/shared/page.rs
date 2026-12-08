@@ -116,16 +116,19 @@ pub(crate) fn play(
     display: usize,
     cx: &mut App,
 ) {
-    let queued = tracks::ordered(table, cx);
+    let row = table.read(cx).delegate().row(display);
+    let (queued, Some(start)) = tracks::queue(table, Some(row), cx) else {
+        return;
+    };
     // A row that cannot play while the network is gone stays inert, with its tooltip saying why.
     let unreachable = queued
-        .get(display)
+        .get(start)
         .and_then(|track| playback.read(cx).unreachable_reason(track, cx));
     if unreachable.is_some() {
         return;
     }
     let from = tracks::whence(table, cx);
-    playback.update(cx, |playback, cx| playback.start(queued, display, from, cx));
+    playback.update(cx, |playback, cx| playback.start(queued, start, from, cx));
 }
 
 pub(crate) fn play_or_toggle(
@@ -134,8 +137,16 @@ pub(crate) fn play_or_toggle(
     display: usize,
     cx: &mut App,
 ) {
-    let queued = tracks::ordered(table, cx);
-    let Some(track) = queued.get(display).filter(|track| track.playable) else {
+    let track = {
+        let state = table.read(cx);
+        let delegate = state.delegate();
+        delegate
+            .source()
+            .peek(delegate.row(display), cx)
+            .filter(|track| track.playable)
+            .cloned()
+    };
+    let Some(track) = track else {
         return;
     };
     let current = playback.read(cx).track();

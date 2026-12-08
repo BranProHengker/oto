@@ -18,11 +18,13 @@ pub struct Known {
     pub tagged: Tagged,
 }
 
-/// What the last scan learned about one folder. `portrait` is what `wire::artist_cover` answered
-/// for it, `None` meaning it had none rather than that nobody looked.
+/// What the last scan learned about one folder. `portrait` and `banner` are what
+/// `wire::artist_cover` and `wire::artist_banner` answered for it, `None` meaning it had none
+/// rather than that nobody looked.
 pub struct Seen {
     pub mtime: i64,
     pub portrait: Option<String>,
+    pub banner: Option<String>,
 }
 
 /// Indexed files and folders by path, with cached listings for unchanged folders.
@@ -194,7 +196,7 @@ impl Index {
         }
 
         let mut folders = connection
-            .prepare("SELECT path, parent, mtime, portrait FROM local_folders")
+            .prepare("SELECT path, parent, mtime, portrait, banner FROM local_folders")
             .context("cannot read the folder index")?;
         let rows = folders
             .query_map([], |row| {
@@ -203,10 +205,11 @@ impl Index {
                     row.get::<_, String>(1)?,
                     row.get::<_, i64>(2)?,
                     row.get::<_, Option<String>>(3)?,
+                    row.get::<_, Option<String>>(4)?,
                 ))
             })
             .context("cannot read the folder index")?;
-        for (path, parent, mtime, portrait) in rows.filter_map(Result::ok) {
+        for (path, parent, mtime, portrait, banner) in rows.filter_map(Result::ok) {
             let path = PathBuf::from(path);
             remembered
                 .children
@@ -214,7 +217,14 @@ impl Index {
                 .or_default()
                 .folders
                 .push(path.clone());
-            remembered.folders.insert(path, Seen { mtime, portrait });
+            remembered.folders.insert(
+                path,
+                Seen {
+                    mtime,
+                    portrait,
+                    banner,
+                },
+            );
         }
 
         for children in remembered.children.values_mut() {
@@ -282,6 +292,7 @@ impl Changes {
                 Seen {
                     mtime: look.mtime,
                     portrait: look.portrait.clone(),
+                    banner: look.banner.clone(),
                 },
             ));
         }
@@ -348,8 +359,8 @@ fn write_files(connection: &Connection, files: &[(PathBuf, Known)]) -> Result<()
 fn write_folders(connection: &Connection, folders: &[(PathBuf, Seen)]) -> Result<()> {
     let mut insert = connection
         .prepare(
-            "INSERT OR REPLACE INTO local_folders (path, parent, mtime, portrait) \
-             VALUES (?, ?, ?, ?)",
+            "INSERT OR REPLACE INTO local_folders (path, parent, mtime, portrait, banner) \
+             VALUES (?, ?, ?, ?, ?)",
         )
         .context("cannot record a folder")?;
     for (path, seen) in folders {
@@ -358,7 +369,8 @@ fn write_folders(connection: &Connection, folders: &[(PathBuf, Seen)]) -> Result
                 text(path),
                 text(parent(path)),
                 seen.mtime,
-                seen.portrait
+                seen.portrait,
+                seen.banner
             ])
             .context("cannot record a folder")?;
     }

@@ -1,6 +1,7 @@
 //! Deezer: sign-in with the browser's `arl` cookie, catalog over the public REST api, and
 //! account data and stream urls over the web gateway the official player uses.
 
+mod ai;
 mod auth;
 mod client;
 mod ddex;
@@ -15,7 +16,10 @@ use anyhow::{Context as _, Result};
 use async_trait::async_trait;
 
 use crate::deezer::playback::Factory;
-use crate::features::{CollectionRadio, Downloads, Keeps, PlaylistCovers, Qualities, Radio};
+use crate::features::{
+    AiMarks, CollectionRadio, Downloads, Keeps, PlaylistCovers, PlaylistOrder, PublicService,
+    Qualities, Radio, ServiceIds,
+};
 use crate::{
     AccountChoice, AccountChoices, AccountKind, Features, InputSource, MusicApi as _,
     MusicProvider, PlaybackFactory, PromptSink, ProviderSession, Shape, SignIn, SignInPrompt,
@@ -100,6 +104,7 @@ impl DeezerProvider {
 
 fn session(client: DeezerClient, profile: crate::UserProfile) -> ProviderSession {
     let api = Arc::new(client.clone());
+    let marks = Arc::new(ai::Marks::new(client.clone()));
     ProviderSession {
         profile,
         playback: Arc::new(Factory::new(client)),
@@ -109,9 +114,15 @@ fn session(client: DeezerClient, profile: crate::UserProfile) -> ProviderSession
             .with::<dyn Radio>(api.clone())
             .with::<dyn CollectionRadio>(api.clone())
             .with::<dyn PlaylistCovers>(api.clone())
+            .with::<dyn PlaylistOrder>(api.clone())
+            .with::<dyn AiMarks>(marks)
             .fact(Keeps)
             .fact(Downloads)
-            .fact(Qualities(client::QUALITIES)),
+            .fact(Qualities(client::QUALITIES))
+            .fact(PublicService {
+                domain: "deezer.com",
+                ids: ServiceIds::Page,
+            }),
         api,
     }
 }

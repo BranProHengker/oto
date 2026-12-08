@@ -9,7 +9,7 @@ use reqwest::Method;
 use reqwest::header::{ACCEPT, HeaderMap, HeaderValue};
 
 use crate::engine::Loudness;
-use crate::features::{CollectionRadio, Radio, SmartPlaylists};
+use crate::features::{CollectionRadio, PlaylistOrder, Radio, SmartPlaylists};
 use crate::plex::auth::{self, Credentials};
 use crate::plex::smart;
 use crate::plex::tv;
@@ -1467,6 +1467,52 @@ impl CollectionRadio for PlexClient {
             return Ok((Vec::new(), None));
         }
         Ok((self.filled(picked, HashSet::new()).await?, None))
+    }
+}
+
+#[async_trait]
+impl PlaylistOrder for PlexClient {
+    /// Moves one entry at a time with Plex's move call, which puts an entry after the one it
+    /// names, or first when it names none.
+    async fn reorder_playlist(
+        &self,
+        playlist_id: &str,
+        seen: &[String],
+        wanted: &[String],
+    ) -> Result<()> {
+        let id = escape::component(playlist_id);
+        let items = self
+            .listing(&format!("/playlists/{id}/items"), &[])
+            .await
+            .context("cannot load the playlist")?;
+        let listed: Vec<Option<&str>> = items
+            .iter()
+            .map(|item| Some(item.rating_key.as_str()))
+            .collect();
+        crate::order::confirm(&listed, seen)?;
+        let mut entries: Vec<i64> = items
+            .iter()
+            .map(|item| {
+                item.playlist_item_id
+                    .context("the playlist names no entry to move")
+            })
+            .collect::<Result<_>>()?;
+        for (from, to) in crate::order::moves(seen, wanted)? {
+            crate::order::move_item(&mut entries, from, to);
+            let after = to.checked_sub(1).map(|before| entries[before].to_string());
+            let query: Vec<(&str, &str)> = after
+                .iter()
+                .map(|after| ("after", after.as_str()))
+                .collect();
+            self.request(
+                Method::PUT,
+                &format!("/playlists/{id}/items/{}/move", entries[to]),
+                &query,
+            )
+            .await
+            .context("cannot move the track")?;
+        }
+        Ok(())
     }
 }
 

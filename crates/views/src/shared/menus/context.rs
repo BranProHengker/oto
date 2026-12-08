@@ -29,6 +29,9 @@ const ITEM_MENU_WIDTH: Pixels = px(196.);
 /// How narrow a menu over several selected tracks can get, since its labels carry the count.
 const SELECTION_MENU_WIDTH: Pixels = px(248.);
 
+/// The icon of an entry that opens an album, artist, playlist or folder page.
+const OPEN_ICON: &str = "icons/square-arrow-out-up-right.svg";
+
 /// Something a context menu can open on, wherever it was clicked.
 #[derive(Clone)]
 pub(crate) enum Item {
@@ -639,7 +642,7 @@ fn open_item(destination: Destination, key: &'static str, cx: &App) -> Vec<MenuI
 
     vec![
         MenuItem::new("open-page", i18n::lookup(key, None))
-            .icon("icons/info.svg")
+            .icon(OPEN_ICON)
             .on_click(move |_, _, cx| navigate(destination.clone(), cx)),
     ]
 }
@@ -1133,7 +1136,7 @@ pub(crate) fn artist_menu(
         true => Vec::new(),
         false => vec![
             MenuItem::new("open-artist", t!("menu-go-to-artist"))
-                .icon("icons/info.svg")
+                .icon(OPEN_ICON)
                 .on_click(move |_, _, cx| navigate(Destination::Artist(opened.clone().into()), cx)),
         ],
     };
@@ -1402,7 +1405,10 @@ fn sparse_menu(pin: &Pin, playback: Entity<Playback>, cx: &App) -> Menu {
     let copied = pin.id.clone();
     let kind = media_kind(pin.kind);
     let open = MenuItem::new("open-pin", i18n::lookup(open_key(pin.kind), None))
-        .icon("icons/info.svg")
+        .icon(match pin.kind {
+            PinKind::Song => "icons/info.svg",
+            _ => OPEN_ICON,
+        })
         .on_click(move |_, _, cx| navigate(destination.clone(), cx));
 
     sections(

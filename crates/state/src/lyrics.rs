@@ -372,8 +372,15 @@ impl Lyrics {
         };
         let query = self.query(track, id, cx);
         if self.following.as_deref() == Some(id) {
-            self.hot_reload_if_changed(id, &query, cx);
-            return;
+            if self
+                .following_query
+                .as_ref()
+                .is_some_and(|following| following.asks_same(&query))
+            {
+                self.hot_reload_if_changed(id, &query, cx);
+                return;
+            }
+            self.task = None;
         }
         self.local_revision = None;
         let (track, id) = (track.clone(), id.to_owned());
@@ -387,12 +394,27 @@ impl Lyrics {
         // A file's own lyrics are never cached, so an edit to its tags shows on the next play.
         if !self.reads_file(&id, cx)
             && let Some(found) = self.recall(&id)
-            && self
+        {
+            let covered = self
                 .asked(&id, cx)
                 .iter()
-                .all(|provider| found.covers(provider))
-        {
+                .all(|provider| found.covers(provider));
+            let ahead = match self.ahead_of.as_deref() == Some(id.as_str()) {
+                true => {
+                    self.ahead_of = None;
+                    self.ahead.take()
+                }
+                false => None,
+            };
             self.show(&id, &found, &query, cx);
+            // A source that has not answered yet, such as one that failed last time, is asked
+            // again behind the held answer, which stays up unless that source beats it. The
+            // lookup ranks the held answer along with what arrives, so it takes over from a
+            // ranking `show` started.
+            if !covered {
+                self.settled = false;
+                self.task = Some(ahead.unwrap_or_else(|| self.fetch(id, track, cx)));
+            }
             return;
         }
         self.load(id, track, cx);
@@ -537,9 +559,10 @@ impl Lyrics {
     fn show(&mut self, id: &str, found: &Found, query: &LyricsQuery, cx: &mut Context<Self>) {
         let ranking = self.ranking(query.clone());
         if let Some(shown) = found.shown.as_ref().filter(|shown| {
-            shown.ranking.query == ranking.query && shown.ranking.enabled == ranking.enabled
+            shown.ranking.query.asks_same(&ranking.query)
+                && shown.ranking.enabled == ranking.enabled
         }) {
-            if shown.ranking == ranking {
+            if shown.ranking.ranks_like(&ranking) {
                 log::debug!("lyrics: showing the answer ranked ahead");
                 return self.put(shown, query, cx);
             }
@@ -604,7 +627,7 @@ impl Lyrics {
         let ranked = found
             .shown
             .as_ref()
-            .is_some_and(|shown| shown.ranking == ranking);
+            .is_some_and(|shown| shown.ranking.ranks_like(&ranking));
         let ranking_now = self
             .preparing
             .iter()
@@ -928,9 +951,18 @@ impl Lyrics {
                 None => remembered,
             };
             if let Some(found) = cached.as_mut() {
-                let (held, id) = (found.clone(), id.clone());
+                let (held, id, query) = (found.clone(), id.clone(), query.clone());
                 // the copy shown below has to carry the stamp, so its ranking is kept with it
-                if let Ok(stamp) = this.update(cx, |this, _| this.hold(id, held)) {
+                let stamp = this.update(cx, |this, cx| {
+                    let stamp = this.hold(id.clone(), held);
+                    // An answer read ahead of its song is ranked for the screen at once, so a
+                    // skip to it finds it ready while a source is still being asked.
+                    if this.following.as_deref() != Some(id.as_str()) {
+                        this.prepare(&id, &query, cx);
+                    }
+                    stamp
+                });
+                if let Ok(stamp) = stamp {
                     found.stamp = stamp;
                 }
             }
@@ -1029,8 +1061,8 @@ impl Lyrics {
                                     && !answered.contains(&hit.source)
                             });
                         let stamp = this.keep(id.clone(), cached, &hits, answered, cx);
-                        if let Some(stamp) = stamp.filter(|_| reusable) {
-                            this.remember(
+                        match stamp {
+                            Some(stamp) if reusable => this.remember(
                                 &id,
                                 stamp,
                                 Arc::new(Shown {
@@ -1038,7 +1070,14 @@ impl Lyrics {
                                     instrumental,
                                     ranking: ranking.as_ref().clone(),
                                 }),
-                            );
+                            ),
+                            // An answer a source left out of is still ranked for the screen
+                            // with everything held, and that source is asked again when it
+                            // shows.
+                            Some(_) if !this.reads_file(&id, cx) => {
+                                this.prepare(&id, &ranking.query, cx);
+                            }
+                            _ => {}
                         }
                         if current {
                             this.settle(
@@ -1645,6 +1684,15 @@ struct Ranking {
 }
 
 impl Ranking {
+    /// Whether `other` ranks the same way for a query that asks the same, so a ranking made
+    /// before the decoder corrected the song's length still stands.
+    fn ranks_like(&self, other: &Ranking) -> bool {
+        self.query.asks_same(&other.query)
+            && self.enabled == other.enabled
+            && self.priority == other.priority
+            && self.scripts == other.scripts
+    }
+
     /// `hits` in the order and shape they are shown in.
     fn order(&self, hits: Vec<LyricsHit>, romanizer: &mut Romanizer) -> Vec<LyricsHit> {
         ordered_with_romanizer(&self.query, hits, &self.priority, romanizer)
@@ -1688,13 +1736,14 @@ fn scripts_of(settings: &AppSettings) -> Scripts {
     }
 }
 
-/// Whether `query` is what [`query_for`] makes of `track` with the key of `provider` and `id`,
-/// compared field by field instead of built.
+/// Whether `query` asks what [`query_for`] makes of `track` with the key of `provider` and `id`,
+/// compared field by field instead of built and with the length's slack of
+/// [`LyricsQuery::fits_length`].
 fn asks(query: &LyricsQuery, track: &Track, provider: Option<&'static str>, id: &str) -> bool {
     query.title == track.name
         && *query.artist == *track.artists
         && query.album.as_deref() == (!track.album.is_empty()).then_some(&*track.album)
-        && query.duration == track.duration
+        && query.fits_length(track.duration)
         && query
             .track
             .as_ref()

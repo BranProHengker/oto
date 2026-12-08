@@ -1,9 +1,8 @@
 use gpui::accesskit::Role;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Global, MouseButton,
-    Pixels, Render, ScrollHandle, SharedString, SpringConfig, Window, anchored, deferred, div,
-    point, px,
+    AnyElement, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Global, Pixels,
+    Render, ScrollHandle, SharedString, SpringConfig, Window, anchored, deferred, div, point, px,
 };
 use i18n::t;
 use input::{POWERBAR_CONTEXT, PowerbarDetails, PowerbarQueue};
@@ -207,12 +206,20 @@ impl Powerbar {
         cx.notify();
     }
 
+    /// Whether the powerbar overlay is currently open.
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
     pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.open {
             return;
         }
         self.open = false;
-        if let Some(focus) = self.restore.take() {
+        let still_focused = self.input.read(cx).focus_handle(cx).is_focused(window);
+        if let Some(focus) = self.restore.take()
+            && still_focused
+        {
             window.focus(&focus, cx);
         }
         cx.notify();
@@ -635,6 +642,8 @@ impl Render for Powerbar {
                 _ => this,
             });
 
+        // Keep the backdrop purely visual so player and sidebar buttons outside the panel
+        // remain interactive while searching.
         let scrim = div()
             .id("powerbar-scrim")
             .absolute()
@@ -642,17 +651,6 @@ impl Render for Powerbar {
             .bg(theme.background.opacity(SCRIM * fade))
             .when(frosted && SCRIM_BLUR * fade > BLUR_LEAST, |this| {
                 this.backdrop_blur(SCRIM_BLUR * fade)
-            })
-            .when(self.open, |this| {
-                this.occlude()
-                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.close(window, cx);
-                        }),
-                    )
             });
 
         let column = div()

@@ -389,6 +389,10 @@ impl MusicPlayer for Official {
     fn keeps_device(&self) -> bool {
         cfg!(windows)
     }
+
+    fn takes_device_at_start(&self) -> bool {
+        true
+    }
 }
 
 /// The librespot player with our sink behind it. Every method queues a command to librespot's

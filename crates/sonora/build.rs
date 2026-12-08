@@ -6,15 +6,12 @@ fn main() {
     fonts();
 
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
-        let icon = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../assets/windows/sonora.ico"
-        );
+        let icon = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/windows/oto.ico");
         println!("cargo:rerun-if-changed={icon}");
         let mut resource = winresource::WindowsResource::new();
         resource.set_icon(icon);
-        resource.set("ProductName", "Sonora");
-        resource.set("FileDescription", "Sonora");
+        resource.set("ProductName", "Oto");
+        resource.set("FileDescription", "Oto");
         resource.compile().expect("cannot embed the windows icon");
     }
 }

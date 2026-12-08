@@ -1,11 +1,13 @@
 use std::borrow::Borrow;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
 use async_trait::async_trait;
 use storage::Database;
+use tokio::sync::watch;
 
 use crate::cover::{self, CoverLimits};
 use crate::features::{FileDeletion, PlaylistCovers, PlaylistFiles, PlaylistOrder, TagEditing};
@@ -28,6 +30,8 @@ const COVER_LIMITS: CoverLimits = CoverLimits {
     side: 1200,
     bytes: 2 * 1024 * 1024,
 };
+/// How long a single-item save/unsave waits for others to join its batch.
+const COALESCE: Duration = Duration::from_millis(10);
 
 /// Where a new cover for `playlist_id` goes, in Sonora's data folder rather than the cache,
 /// since the listener's picture cannot be fetched again.
@@ -60,6 +64,68 @@ fn discard(cover: Option<PathBuf>) {
     }
 }
 
+/// What one batch of favorite changes came to, shared by every call that joined it.
+type Outcome = watch::Sender<Option<Result<(), String>>>;
+
+/// Favorite changes of one kind waiting a moment for others to join them, so a burst of single
+/// saves reaches the database in one write. Every call that joined a batch answers with its
+/// result.
+#[derive(Default)]
+struct PendingSaves(Mutex<Batch>);
+
+/// The latest wanted saved state per id, and where the batch's result goes.
+#[derive(Default)]
+struct Batch {
+    wanted: HashMap<String, bool>,
+    outcome: Option<Outcome>,
+}
+
+impl PendingSaves {
+    /// Asks for `id` to end up saved or not, writing it with whatever else arrives within
+    /// `COALESCE` through `write`, which takes the ids and whether they are saved. A later call
+    /// for the same id within the window replaces this one.
+    async fn settle(
+        &self,
+        id: &str,
+        saved: bool,
+        write: impl Fn(&[String], bool) -> Result<()>,
+    ) -> Result<()> {
+        let mut done = {
+            let mut batch = self.0.lock().unwrap();
+            batch.wanted.insert(id.to_owned(), saved);
+            batch
+                .outcome
+                .get_or_insert_with(|| watch::channel(None).0)
+                .subscribe()
+        };
+        tokio::time::sleep(COALESCE).await;
+        let taken = {
+            let mut batch = self.0.lock().unwrap();
+            batch
+                .outcome
+                .take()
+                .map(|outcome| (outcome, std::mem::take(&mut batch.wanted)))
+        };
+        // the first call to wake writes the batch, the others wait for its result
+        if let Some((outcome, wanted)) = taken {
+            let (star, unstar): (Vec<_>, Vec<_>) =
+                wanted.into_iter().partition(|(_, saved)| *saved);
+            let ids = |part: Vec<(String, bool)>| -> Vec<String> {
+                part.into_iter().map(|(id, _)| id).collect()
+            };
+            let result = write(&ids(star), true).and_then(|()| write(&ids(unstar), false));
+            outcome.send_replace(Some(result.map_err(|error| format!("{error:#}"))));
+        }
+        let result = done
+            .wait_for(Option::is_some)
+            .await
+            .context("cannot update local favorites")?
+            .clone()
+            .context("cannot update local favorites")?;
+        result.map_err(|error| anyhow!(error))
+    }
+}
+
 /// The library a scan found, which never changes for the life of the client, with where each
 /// track, album and artist sits in it by id.
 pub struct LocalClient {
@@ -67,6 +133,9 @@ pub struct LocalClient {
     lookup: Lookup,
     store: Store,
     index: Index,
+    pending_tracks: PendingSaves,
+    pending_albums: PendingSaves,
+    pending_artists: PendingSaves,
 }
 
 /// Positions in a scan's lists by id, built once so a lookup by id costs a hash rather than a
@@ -112,6 +181,9 @@ impl LocalClient {
             scanned,
             store: Store::new(database),
             index,
+            pending_tracks: PendingSaves::default(),
+            pending_albums: PendingSaves::default(),
+            pending_artists: PendingSaves::default(),
         }
     }
 
@@ -301,17 +373,30 @@ impl MusicApi for LocalClient {
         })
     }
 
+    /// The artist's songs and their own albums, newest album first.
     async fn artist(&self, artist_id: &str) -> Result<Artist> {
         let scanned = &self.scanned;
         let artist = self
             .artist_by_id(artist_id)
             .cloned()
             .ok_or_else(|| anyhow!("cannot find local artist {artist_id}"))?;
+        let mut albums: Vec<Album> = scanned
+            .albums
+            .iter()
+            .filter(|album| {
+                album
+                    .artist_refs
+                    .iter()
+                    .any(|artist_ref| artist_ref.id.as_deref() == Some(artist_id))
+            })
+            .cloned()
+            .collect();
+        albums.sort_by_key(|album| std::cmp::Reverse(album.year));
         Ok(Artist {
             upcoming_release: None,
             name: artist.name,
             cover_large: artist.cover,
-            banner: None,
+            banner: scanned.banners.get(artist_id).cloned(),
             biography: None,
             monthly_listeners: None,
             followers: None,
@@ -326,17 +411,7 @@ impl MusicApi for LocalClient {
                 })
                 .cloned()
                 .collect(),
-            albums: scanned
-                .albums
-                .iter()
-                .filter(|album| {
-                    album
-                        .artist_refs
-                        .iter()
-                        .any(|artist_ref| artist_ref.id.as_deref() == Some(artist_id))
-                })
-                .cloned()
-                .collect(),
+            albums,
         })
     }
 
@@ -406,7 +481,11 @@ impl MusicApi for LocalClient {
     }
 
     async fn set_track_saved(&self, track_id: &str, saved: bool) -> Result<()> {
-        self.store.set_starred(Starred::Tracks, track_id, saved)
+        self.pending_tracks
+            .settle(track_id, saved, |ids, saved| {
+                self.store.set_starred(Starred::Tracks, ids, saved)
+            })
+            .await
     }
 
     async fn track(&self, track_id: &str) -> Result<Track> {
@@ -485,7 +564,15 @@ impl MusicApi for LocalClient {
     }
 
     async fn remove_track_from_playlist(&self, playlist_id: &str, track_id: &str) -> Result<()> {
-        self.store.remove(playlist_id, track_id)
+        self.store.remove(playlist_id, &[track_id.to_owned()])
+    }
+
+    async fn remove_tracks_from_playlist(
+        &self,
+        playlist_id: &str,
+        track_ids: &[String],
+    ) -> Result<()> {
+        self.store.remove(playlist_id, track_ids)
     }
 
     async fn saved_albums(&self) -> Result<Vec<Album>> {
@@ -505,7 +592,11 @@ impl MusicApi for LocalClient {
     }
 
     async fn set_album_saved(&self, album_id: &str, saved: bool) -> Result<()> {
-        self.store.set_starred(Starred::Albums, album_id, saved)
+        self.pending_albums
+            .settle(album_id, saved, |ids, saved| {
+                self.store.set_starred(Starred::Albums, ids, saved)
+            })
+            .await
     }
 
     async fn saved_artists(&self) -> Result<Vec<SavedArtist>> {
@@ -525,7 +616,11 @@ impl MusicApi for LocalClient {
     }
 
     async fn set_artist_saved(&self, artist_id: &str, saved: bool) -> Result<()> {
-        self.store.set_starred(Starred::Artists, artist_id, saved)
+        self.pending_artists
+            .settle(artist_id, saved, |ids, saved| {
+                self.store.set_starred(Starred::Artists, ids, saved)
+            })
+            .await
     }
 
     async fn album(&self, album_id: &str) -> Result<AlbumDetail> {
@@ -545,8 +640,8 @@ impl MusicApi for LocalClient {
     }
 
     /// Every other album by any of the page's artists, one artist after another in the
-    /// order the album credits them. Nothing here knows one artist from another beyond the
-    /// tags, so similarity stays out.
+    /// order the album credits them, and each artist's albums newest first. Nothing here knows
+    /// one artist from another beyond the tags, so similarity stays out.
     async fn album_catalogue(
         &self,
         album_id: &str,
@@ -563,6 +658,7 @@ impl MusicApi for LocalClient {
             .iter()
             .filter_map(|artist| artist.id.as_deref())
         {
+            let from = also_like.len();
             for album in &scanned.albums {
                 let theirs = album
                     .artist_refs
@@ -572,6 +668,7 @@ impl MusicApi for LocalClient {
                     also_like.push(album.clone());
                 }
             }
+            also_like[from..].sort_by_key(|album| std::cmp::Reverse(album.year));
         }
         Ok(AlbumCatalogue {
             also_like,
@@ -825,14 +922,14 @@ impl TagEditing for LocalClient {
     async fn set_track_tags(&self, track_id: &str, updated: TrackTags) -> Result<()> {
         let path = wire::path_from_track_id(track_id)
             .ok_or_else(|| anyhow!("{track_id} is not a local track id"))?;
-        let year_changed = tags::read(path)?.year != updated.year;
-        let album_tracks = year_changed.then(|| self.album_track_paths(track_id));
+        let date_changed = tags::read(path)?.date != updated.date;
+        let album_tracks = date_changed.then(|| self.album_track_paths(track_id));
 
         tags::write(path, &updated)?;
         let mut written = vec![path.to_path_buf()];
         if let Some(album_tracks) = album_tracks {
             for sibling in album_tracks.into_iter().filter(|sibling| sibling != path) {
-                tags::write_year(&sibling, &updated.year)?;
+                tags::write_date(&sibling, &updated.date)?;
                 written.push(sibling);
             }
         }
@@ -849,7 +946,8 @@ impl FileDeletion for LocalClient {
         let path = wire::path_from_track_id(track_id)
             .ok_or_else(|| anyhow!("{track_id} is not a local track id"))?;
 
-        self.store.set_starred(Starred::Tracks, track_id, false)?;
+        self.store
+            .set_starred(Starred::Tracks, &[track_id.to_owned()], false)?;
         std::fs::remove_file(path).with_context(|| format!("cannot delete {}", path.display()))?;
         Ok(())
     }
@@ -1022,6 +1120,7 @@ mod tests {
             tracks,
             albums: vec![],
             portraits: HashMap::new(),
+            banners: HashMap::new(),
             artists: vec![],
         };
 
@@ -1074,6 +1173,7 @@ mod tests {
             tracks,
             albums: vec![],
             portraits: HashMap::new(),
+            banners: HashMap::new(),
             artists: vec![],
         };
         let client = LocalClient::new(scanned, db.clone(), index);
@@ -1150,12 +1250,76 @@ mod tests {
                 .collect(),
             albums: vec![],
             portraits: HashMap::new(),
+            banners: HashMap::new(),
             artists: vec![],
         };
         let reopened = LocalClient::new(scanned, db, index);
         assert_eq!(
             listed(&reopened).await,
             ["local:3", "local:1", "local:2", "local:0"]
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn lists_an_artists_albums_newest_first() {
+        let dir = std::env::temp_dir().join(format!("sonora-test-{}", fastrand::u64(..)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Database::at(dir.join("state.sqlite"));
+        let index = Index::new(storage::Cache::at(dir.join("cache.sqlite")));
+        let artist = ArtistRef {
+            name: "Artist".to_owned(),
+            id: Some("local-artist:artist".to_owned()),
+            channel: false,
+        };
+        let album = |id: &str, name: &str, year: i32| Album {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            artist_refs: vec![artist.clone()],
+            year,
+            ..Album::default()
+        };
+        let scanned = Scanned {
+            tracks: vec![],
+            albums: vec![
+                album("a", "Alpha", 2001),
+                album("b", "Beta", 2019),
+                album("c", "Gamma", 0),
+                album("d", "Delta", 2010),
+                album("e", "Epsilon", 2019),
+            ],
+            portraits: HashMap::new(),
+            banners: HashMap::from([(
+                "local-artist:artist".to_owned(),
+                "file:///music/Artist/banner.jpg".to_owned(),
+            )]),
+            artists: vec![SavedArtist {
+                id: "local-artist:artist".to_owned(),
+                name: "Artist".to_owned(),
+                cover: None,
+                added_at: None,
+            }],
+        };
+        let client = LocalClient::new(scanned, db, index);
+        let names = |albums: &[Album]| -> Vec<String> {
+            albums.iter().map(|album| album.name.clone()).collect()
+        };
+
+        let page = client.artist("local-artist:artist").await.unwrap();
+        assert_eq!(
+            page.banner.as_deref(),
+            Some("file:///music/Artist/banner.jpg")
+        );
+        assert_eq!(
+            names(&page.albums),
+            ["Beta", "Epsilon", "Delta", "Alpha", "Gamma"]
+        );
+
+        let more_by = client.album_catalogue("d", None).await.unwrap();
+        assert_eq!(
+            names(&more_by.also_like),
+            ["Beta", "Epsilon", "Alpha", "Gamma"]
         );
 
         let _ = std::fs::remove_dir_all(&dir);

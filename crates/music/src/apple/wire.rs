@@ -27,7 +27,7 @@ use serde_json::value::RawValue;
 
 use crate::{
     Album, Artist, ArtistProfile, ArtistRef, Meta as TrackMetaModel, PinTarget, PinTargetKind,
-    Playlist, ReleaseType, SavedArtist, Track, UpcomingRelease, calendar,
+    Playlist, ReleaseType, SavedArtist, Track, TrackMeta, UpcomingRelease, calendar,
 };
 
 /// The size artwork is asked to render at, and the larger one for a page header.
@@ -1375,7 +1375,13 @@ fn song_as(value: &Resource, id: String, root: &str) -> Option<Track> {
             .filter(|genre| *genre != root)
             .map(str::to_owned)
             .collect(),
-        meta: TrackMetaModel::default(),
+        meta: TrackMetaModel::from(TrackMeta {
+            released_year: attributes
+                .release_date
+                .as_str()
+                .and_then(|date| date.split('-').next()?.parse().ok()),
+            ..TrackMeta::default()
+        }),
     })
 }
 

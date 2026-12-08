@@ -25,7 +25,9 @@ use crate::apple::auth::{self, AGENT};
 use crate::apple::recommend;
 use crate::apple::wire::{self, Resource};
 use crate::engine::Loudness;
-use crate::features::{EditableLibrary, NewReleases, Pins, PlaylistVisibility, Radio};
+use crate::features::{
+    EditableLibrary, NewReleases, Pins, PlaylistOrder, PlaylistVisibility, Radio,
+};
 use crate::{
     Album, AlbumCatalogue, AlbumDetail, Artist, ArtistCatalogue, ArtistProfile, Found, Genre,
     GenreDetail, GenreItem, GenreSection, HomeFeed, MediaKind, MusicApi, Page, Pages, PinOutcome,
@@ -81,6 +83,10 @@ const HITS: usize = 25;
 /// songs in a library, so this reaches the end of any real listing and only stops one whose
 /// `next` link never runs out.
 const PAGES: usize = 1_000;
+/// How many times a reorder reads the playlist while waiting for Apple's listing to catch up
+/// with an earlier write, and how long it waits between reads.
+const LISTING_READS: usize = 6;
+const LISTING_RETRY: Duration = Duration::from_secs(1);
 
 /// How many pages of one listing are in flight at once, after the first.
 ///
@@ -228,6 +234,14 @@ struct Pinned {
 struct Listing {
     at: Instant,
     bodies: Arc<tokio::sync::OnceCell<Arc<Bodies>>>,
+}
+
+/// One row of a library playlist as a reorder writes it back: Apple's own id and type for the
+/// row, and the id the playlist page shows for it, none for a row the page leaves out.
+struct PlaylistRow {
+    id: String,
+    kind: String,
+    shown: Option<String>,
 }
 
 /// The pages of a listing as the text Apple sent, and how many rows they hold between them.
@@ -502,6 +516,12 @@ impl AppleClient {
         body: Option<Value>,
     ) -> Result<String> {
         self.send(reqwest::Method::POST, path, query, body).await
+    }
+
+    async fn put(&self, path: &str, body: Value) -> Result<()> {
+        self.send(reqwest::Method::PUT, path, &[], Some(body))
+            .await
+            .map(|_| ())
     }
 
     async fn patch(&self, path: &str, body: Value) -> Result<()> {
@@ -1058,6 +1078,53 @@ impl AppleClient {
             .as_u64()
             .and_then(|total| u32::try_from(total).ok());
         Ok((tracks, next, total))
+    }
+
+    /// Every row of one of the listener's playlists, with the id its page shows. Fails when Apple
+    /// counts more rows than it lists, so a write of the whole order never drops one.
+    async fn playlist_rows(&self, path: &str) -> Result<Vec<PlaylistRow>> {
+        let limit = PAGE.to_string();
+        let mut rows = Vec::new();
+        let mut total = None;
+        for page in 0..PAGES {
+            let offset = (page * PAGE).to_string();
+            let body = self
+                .get(
+                    path,
+                    &[
+                        ("limit", &limit),
+                        ("offset", &offset),
+                        ("include[songs]", "artists,albums"),
+                        ("include[library-songs]", "catalog,albums,artists"),
+                    ],
+                )
+                .await
+                .context("cannot load the playlist")?;
+            let outline = wire::outline(&body);
+            total = outline.meta.total.as_u64().or(total);
+            for row in outline.rows() {
+                let (Some(id), Some(kind)) = (row.id.as_str(), row.kind.as_str()) else {
+                    bail!("apple listed a playlist row with no id");
+                };
+                rows.push(PlaylistRow {
+                    id: id.to_owned(),
+                    kind: kind.to_owned(),
+                    shown: wire::playlist_track(&row, &self.root_genre).and_then(|track| track.id),
+                });
+            }
+            if outline.data.is_empty() || !outline.next.is_present() {
+                break;
+            }
+        }
+        if let Some(total) = total
+            && total != rows.len() as u64
+        {
+            bail!(
+                "apple counts {total} rows in the playlist but listed {}",
+                rows.len()
+            );
+        }
+        Ok(rows)
     }
 
     /// The catalog id of an artist, looked up through the library when `artist_id` is a
@@ -2435,6 +2502,60 @@ impl EditableLibrary for AppleClient {
                 }
             }
         }
+    }
+}
+
+#[async_trait]
+impl PlaylistOrder for AppleClient {
+    /// Apple has no call that moves one row, so the whole order goes back in one write, the way
+    /// its web player sends it. The listing trails a write by a second or so, so it is read again
+    /// until it shows what the listener saw. A listing shorter than the total Apple counts is
+    /// refused, since the write would drop the rows it left out.
+    async fn reorder_playlist(
+        &self,
+        playlist_id: &str,
+        seen: &[String],
+        wanted: &[String],
+    ) -> Result<()> {
+        if !Self::is_mine(playlist_id) {
+            bail!("only a playlist in your library can be reordered");
+        }
+        let path = format!(
+            "/me/library/playlists/{}/tracks",
+            escape::component(playlist_id)
+        );
+        let mut reads = 1;
+        let mut rows = loop {
+            let rows = self.playlist_rows(&path).await?;
+            let caught_up = rows
+                .iter()
+                .filter_map(|row| row.shown.as_deref())
+                .eq(seen.iter().map(String::as_str));
+            if caught_up || reads == LISTING_READS {
+                break rows;
+            }
+            reads += 1;
+            tokio::time::sleep(LISTING_RETRY).await;
+        };
+        let shown: Vec<usize> = (0..rows.len())
+            .filter(|&index| rows[index].shown.is_some())
+            .collect();
+        let listed: Vec<Option<&str>> = shown
+            .iter()
+            .map(|&index| rows[index].shown.as_deref())
+            .collect();
+        crate::order::confirm(&listed, seen)?;
+        let steps = crate::order::moves(seen, wanted)?;
+        for placement in crate::order::placements(rows.len(), &shown, &steps)? {
+            crate::order::move_item(&mut rows, placement.from, placement.to());
+        }
+        let data: Vec<Value> = rows
+            .iter()
+            .map(|row| serde_json::json!({ "id": row.id, "type": row.kind }))
+            .collect();
+        self.put(&path, serde_json::json!({ "data": data }))
+            .await
+            .context("cannot reorder the playlist")
     }
 }
 

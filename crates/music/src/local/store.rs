@@ -93,24 +93,46 @@ impl Store {
             .context("cannot read most played local tracks")
     }
 
-    pub fn set_starred(&self, kind: Starred, id: &str, saved: bool) -> Result<()> {
-        let connection = self.open()?;
-        match saved {
-            true => connection.execute(
-                &format!(
-                    "INSERT OR REPLACE INTO {} ({}, added_at) VALUES (?, ?)",
-                    kind.table(),
-                    kind.column()
-                ),
-                params![id, stamp()],
-            ),
-            false => connection.execute(
-                &format!("DELETE FROM {} WHERE {} = ?", kind.table(), kind.column()),
-                params![id],
-            ),
+    pub fn set_starred(&self, kind: Starred, ids: &[String], saved: bool) -> Result<()> {
+        if ids.is_empty() {
+            return Ok(());
         }
-        .context("cannot update a local favorite")?;
-        Ok(())
+        let mut connection = self.open()?;
+        let transaction = connection
+            .transaction()
+            .context("cannot update local favorites")?;
+        match saved {
+            true => {
+                let mut add = transaction
+                    .prepare(&format!(
+                        "INSERT OR REPLACE INTO {} ({}, added_at) VALUES (?, ?)",
+                        kind.table(),
+                        kind.column()
+                    ))
+                    .context("cannot add a local favorite")?;
+                for id in ids {
+                    add.execute(params![id, stamp()])
+                        .context("cannot update a local favorite")?;
+                }
+            }
+            false => {
+                let mut remove = transaction
+                    .prepare(&format!(
+                        "DELETE FROM {} WHERE {} = ?",
+                        kind.table(),
+                        kind.column()
+                    ))
+                    .context("cannot remove a local favorite")?;
+                for id in ids {
+                    remove
+                        .execute(params![id])
+                        .context("cannot update a local favorite")?;
+                }
+            }
+        }
+        transaction
+            .commit()
+            .context("cannot update local favorites")
     }
 
     pub fn list(&self) -> Result<Vec<Stored>> {
@@ -266,15 +288,28 @@ impl Store {
             .context("cannot add tracks to a local playlist")
     }
 
-    pub fn remove(&self, id: &str, track_id: &str) -> Result<()> {
-        let connection = self.open()?;
-        connection
-            .execute(
-                "DELETE FROM playlist_tracks WHERE playlist_id = ? AND track_id = ?",
-                params![id, track_id],
-            )
-            .context("cannot remove a track from a local playlist")?;
-        touch(&connection, id)
+    pub fn remove(&self, id: &str, track_ids: &[String]) -> Result<()> {
+        if track_ids.is_empty() {
+            return Ok(());
+        }
+        let mut connection = self.open()?;
+        let transaction = connection
+            .transaction()
+            .context("cannot remove tracks from a local playlist")?;
+        {
+            let mut delete = transaction
+                .prepare("DELETE FROM playlist_tracks WHERE playlist_id = ? AND track_id = ?")
+                .context("cannot remove tracks from a local playlist")?;
+            for track_id in track_ids {
+                delete
+                    .execute(params![id, track_id])
+                    .context("cannot remove a track from a local playlist")?;
+            }
+        }
+        touch(&transaction, id)?;
+        transaction
+            .commit()
+            .context("cannot remove tracks from a local playlist")
     }
 
     /// Writes `track_ids` as the playlist's whole order, in one write. They have to be the

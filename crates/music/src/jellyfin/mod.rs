@@ -20,7 +20,7 @@ pub use client::JellyfinClient;
 pub use lyrics::JellyfinLyrics;
 
 use crate::features::{
-    CollectionRadio, Downloads, Keeps, PlainDownloads, Playcounts, PlaylistCovers,
+    CollectionRadio, Downloads, Keeps, PlainDownloads, Playcounts, PlaylistCovers, PlaylistOrder,
     PlaylistVisibility, Radio, Transcodes,
 };
 use crate::jellyfin::playback::Factory;
@@ -229,6 +229,7 @@ fn session(client: JellyfinClient, profile: crate::UserProfile) -> ProviderSessi
             .with::<dyn Radio>(api.clone())
             .with::<dyn CollectionRadio>(api.clone())
             .with::<dyn PlaylistCovers>(api.clone())
+            .with::<dyn PlaylistOrder>(api.clone())
             .with::<dyn PlaylistVisibility>(api.clone())
             .fact(Playcounts)
             .fact(Transcodes)

@@ -215,6 +215,26 @@ Root: HKA; Subkey: "Software\Classes\Oto.ape\DefaultIcon"; ValueType: string; Va
 Root: HKA; Subkey: "Software\Classes\Oto.ape\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExeName}"" ""%1"""
 Root: HKA; Subkey: "Software\Classes\Applications\{#AppExeName}\SupportedTypes"; ValueType: string; ValueName: ".ape"; ValueData: ""; Flags: uninsdeletevalue
 Root: HKA; Subkey: "Software\Oto\Capabilities\FileAssociations"; ValueType: string; ValueName: ".ape"; ValueData: "Oto.ape"; Flags: uninsdeletevalue
+; .m3u
+Root: HKA; Subkey: "Software\Classes\.m3u"; Flags: uninsdeletekeyifempty
+Root: HKA; Subkey: "Software\Classes\.m3u\OpenWithProgids"; Flags: uninsdeletekeyifempty
+Root: HKA; Subkey: "Software\Classes\.m3u\OpenWithProgids"; ValueType: string; ValueName: "Oto.m3u"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKA; Subkey: "Software\Classes\Oto.m3u"; ValueType: string; ValueName: ""; ValueData: "M3U Playlist"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\Oto.m3u"; ValueType: string; ValueName: "MultiSelectModel"; ValueData: "Player"
+Root: HKA; Subkey: "Software\Classes\Oto.m3u\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#AppExeName},0"
+Root: HKA; Subkey: "Software\Classes\Oto.m3u\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExeName}"" ""%1"""
+Root: HKA; Subkey: "Software\Classes\Applications\{#AppExeName}\SupportedTypes"; ValueType: string; ValueName: ".m3u"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKA; Subkey: "Software\Oto\Capabilities\FileAssociations"; ValueType: string; ValueName: ".m3u"; ValueData: "Oto.m3u"; Flags: uninsdeletevalue
+; .m3u8
+Root: HKA; Subkey: "Software\Classes\.m3u8"; Flags: uninsdeletekeyifempty
+Root: HKA; Subkey: "Software\Classes\.m3u8\OpenWithProgids"; Flags: uninsdeletekeyifempty
+Root: HKA; Subkey: "Software\Classes\.m3u8\OpenWithProgids"; ValueType: string; ValueName: "Oto.m3u8"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKA; Subkey: "Software\Classes\Oto.m3u8"; ValueType: string; ValueName: ""; ValueData: "M3U8 Playlist"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\Oto.m3u8"; ValueType: string; ValueName: "MultiSelectModel"; ValueData: "Player"
+Root: HKA; Subkey: "Software\Classes\Oto.m3u8\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#AppExeName},0"
+Root: HKA; Subkey: "Software\Classes\Oto.m3u8\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExeName}"" ""%1"""
+Root: HKA; Subkey: "Software\Classes\Applications\{#AppExeName}\SupportedTypes"; ValueType: string; ValueName: ".m3u8"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKA; Subkey: "Software\Oto\Capabilities\FileAssociations"; ValueType: string; ValueName: ".m3u8"; ValueData: "Oto.m3u8"; Flags: uninsdeletevalue
 ; spotify
 Root: HKA; Subkey: "Software\Oto\Capabilities\UrlAssociations"; ValueType: string; ValueName: "spotify"; ValueData: "OtoSpotify"; Flags: uninsdeletevalue
 Root: HKA; Subkey: "Software\Classes\OtoSpotify"; ValueType: string; ValueName: ""; ValueData: "Spotify Link"; Flags: uninsdeletekey

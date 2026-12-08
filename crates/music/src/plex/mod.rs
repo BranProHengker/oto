@@ -16,7 +16,8 @@ pub use client::PlexClient;
 pub use lyrics::PlexLyrics;
 
 use crate::features::{
-    CollectionRadio, Downloads, Keeps, PlainDownloads, Playcounts, Radio, SmartPlaylists,
+    CollectionRadio, Downloads, Keeps, PlainDownloads, Playcounts, PlaylistOrder, Radio,
+    SmartPlaylists,
 };
 use crate::plex::auth::{Credentials, Section, Server, User};
 use crate::plex::playback::Factory;
@@ -278,6 +279,7 @@ fn session(client: PlexClient, profile: crate::UserProfile) -> ProviderSession {
             .with::<dyn Radio>(api.clone())
             .with::<dyn CollectionRadio>(api.clone())
             .with::<dyn SmartPlaylists>(api.clone())
+            .with::<dyn PlaylistOrder>(api.clone())
             .fact(Playcounts)
             .fact(Keeps)
             .fact(Downloads)

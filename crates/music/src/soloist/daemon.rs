@@ -12,6 +12,7 @@ use tokio::sync::Mutex;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use super::{DEVICE, binary, cache};
+use crate::output::Route;
 
 /// How long the program gets to shut down by itself before it is killed.
 const GRACE: Duration = Duration::from_secs(2);
@@ -67,6 +68,7 @@ pub(super) async fn launch(key: &str, data: &Path, flags: &[&OsStr]) -> Result<C
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    route(&mut command, &path).await;
     tie(&mut command);
     let child = command
         .spawn()
@@ -77,6 +79,34 @@ pub(super) async fn launch(key: &str, data: &Path, flags: &[&OsStr]) -> Result<C
         log::warn!("soloist: cannot record the program's pid: {error}");
     }
     Ok(child)
+}
+
+/// Points Soloist at the output device chosen in settings while it is connected. Soloist plays
+/// through PulseAudio on Linux, so a sink goes in `PULSE_SINK`. A macOS or Windows device goes in
+/// `--audio-device`, which only builds from 1.4 on take. With no device chosen, one that is gone
+/// or one Soloist cannot share, it plays on the system's default.
+async fn route(command: &mut Command, program: &Path) {
+    let routed = tokio::task::spawn_blocking(|| {
+        let route = crate::output::chosen_route()?;
+        let build = match route {
+            Route::Sink(_) => None,
+            Route::Device(_) => binary::installed(),
+        };
+        Some((route, build))
+    });
+    match routed.await.ok().flatten() {
+        None => {}
+        Some((Route::Sink(sink), _)) => {
+            command.env("PULSE_SINK", sink);
+        }
+        Some((Route::Device(device), Some(build))) if build.takes_audio_device() => {
+            command.arg("--audio-device").arg(device);
+        }
+        Some((Route::Device(_), build)) => log::warn!(
+            "soloist: {} cannot pick an output device, so it plays on the default",
+            build.map_or_else(|| program.display().to_string(), |build| build.version)
+        ),
+    }
 }
 
 /// Has the program store `key` in the data folder `data`, where its runs on that folder read it.

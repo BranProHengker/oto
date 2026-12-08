@@ -145,6 +145,13 @@ pub trait Fetch: Send + Sync + 'static {
     /// this one. The default answers at once, which suits a track that is already on disk.
     async fn downloaded(&self, _loaded: &Self::Loaded) {}
 
+    /// Whether a track fetched ahead broke before it played and can no longer play in full. The
+    /// engine then drops it and fetches the track again when it is wanted, so a failure surfaces
+    /// as that load's error instead of a track that ends early. The default never spoils.
+    fn spoiled(&self, _loaded: &Self::Loaded) -> bool {
+        false
+    }
+
     /// What a live stream says it plays now, as it changes, for a track that names it. Every
     /// track but a radio station answers `None`.
     fn titles(
@@ -595,7 +602,36 @@ async fn engine_loop<F: Fetch>(
     let (downloads, mut downloaded) = unbounded_channel::<String>();
 
     loop {
+        // A join comes first. The app answers the end it reports with a load, and that load has
+        // to find the engine already moved on, or it resumes a join that never happened.
         tokio::select! {
+            biased;
+            join = joined.recv() => {
+                // The audio thread has ended. One that lost its output tells `gone` before it
+                // returns, but joins are read first, so the closed `joined` is seen before
+                // `gone`. Without reading `gone` here the engine would end without telling the
+                // state to rebuild it, and playback would stay silent.
+                let Some(join) = join else {
+                    if gone.try_recv().is_ok() {
+                        events.send(PlaybackEvent::OutputChanged { heard: heard.position(&cue) }).ok();
+                        return;
+                    }
+                    break;
+                };
+                let before = current.clone();
+                // A join heard while a load is fetching comes from the decoder that load stopped.
+                if inflight.is_none() {
+                    // A segue that reached the audio thread after the end was heard never
+                    // joined, so a seamless load of it has to start it rather than resume.
+                    if current.as_deref() == Some(join.ended.as_str()) && join.next != segued {
+                        segued = None;
+                    }
+                    settle(&mut current, join);
+                }
+                if current != before {
+                    watch_ahead(&fetch, &current, &mut ahead, &downloads, &events, &mut watching);
+                }
+            }
             command = commands.recv() => {
                 let Some(command) = command else { break };
                 match command {
@@ -646,6 +682,7 @@ async fn engine_loop<F: Fetch>(
                             false => PlaybackEvent::Paused { id: Some(id.clone()), at: position },
                         });
 
+                        discard_spoiled(fetch.as_ref(), &mut ahead);
                         let held = ahead
                             .take_if(|(cached, _)| *cached == id)
                             .map(|(_, loaded)| loaded);
@@ -674,6 +711,7 @@ async fn engine_loop<F: Fetch>(
                         if current.is_none() || current.as_deref() == Some(id.as_str()) {
                             continue;
                         }
+                        discard_spoiled(fetch.as_ref(), &mut ahead);
                         let held = ahead
                             .as_ref()
                             .filter(|(cached, _)| *cached == id)
@@ -870,29 +908,6 @@ async fn engine_loop<F: Fetch>(
                     events.send(event).ok();
                 }
             }
-            join = joined.recv() => {
-                // The audio thread has ended. One that lost its output tells `gone` before it
-                // returns, but `select!` picks among ready branches at random and can see the
-                // closed `joined` first. Without reading `gone` here the engine would end
-                // without telling the state to rebuild it, and playback would stay silent.
-                let Some(join) = join else {
-                    if gone.try_recv().is_ok() {
-                        events.send(PlaybackEvent::OutputChanged { heard: heard.position(&cue) }).ok();
-                        return;
-                    }
-                    break;
-                };
-                let before = current.clone();
-                if inflight.is_none() {
-                    if current.as_deref() == Some(join.ended.as_str()) && join.next != segued {
-                        segued = None;
-                    }
-                    settle(&mut current, join);
-                }
-                if current != before {
-                    watch_ahead(&fetch, &current, &mut ahead, &downloads, &events, &mut watching);
-                }
-            }
             done = downloaded.recv() => {
                 let Some(id) = done else { break };
                 if current.as_deref() == Some(id.as_str()) {
@@ -1037,6 +1052,17 @@ fn watch_ahead<F: Fetch>(
     };
     if let Some((_, loaded)) = ahead.take_if(|(cached, _)| cached == id) {
         *watching = Some(watch(fetch, id, &loaded, downloads, events));
+    }
+}
+
+/// Drops the track fetched ahead when it broke since it arrived, so the next load or preload of
+/// it fetches it again.
+fn discard_spoiled<F: Fetch>(fetch: &F, ahead: &mut Option<(String, F::Loaded)>) {
+    if let Some((id, _)) = ahead.take_if(|(_, loaded)| fetch.spoiled(loaded)) {
+        log::debug!(
+            "playback: dropping {}, it broke while fetched ahead",
+            logged(&id)
+        );
     }
 }
 
@@ -1484,7 +1510,9 @@ fn audio_loop<F: Fetch>(
                 // after a seek into the last seconds. The track lined up late still follows it on
                 // the sample, since the join has not been heard yet.
                 Job::Queue { id, loaded } => match &mut joining {
-                    Some(join) if current.is_none() && join.next.is_none() => {
+                    Some(join)
+                        if current.is_none() && join.next.is_none() && !fetch.spoiled(&loaded) =>
+                    {
                         let duration = fetch.length(&loaded);
                         current = Playing::open(
                             fetch.as_ref(),
@@ -1706,7 +1734,10 @@ fn audio_loop<F: Fetch>(
             else {
                 continue;
             };
-            let next = queued.take().and_then(|(id, loaded)| {
+            // A queued track that broke would only play the part it holds, so the track ahead
+            // ends without a join and the load that follows fetches it again.
+            let next = queued.take().filter(|(_, loaded)| !fetch.spoiled(loaded));
+            let next = next.and_then(|(id, loaded)| {
                 let duration = fetch.length(&loaded);
                 current = Playing::open(
                     fetch.as_ref(),

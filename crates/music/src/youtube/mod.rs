@@ -1,4 +1,5 @@
 mod accounts;
+mod ai;
 mod auth;
 mod client;
 mod credits;
@@ -21,8 +22,8 @@ use serde::{Deserialize, Serialize};
 use ytmusic::YtMusic;
 
 use crate::features::{
-    CollectionRadio, Downloads, Keeps, PlaylistArrival, PlaylistCovers, PlaylistVisibility,
-    Qualities, Radio, SkipSegments, SongArrival,
+    AiMarks, CollectionRadio, Downloads, Keeps, PlaylistArrival, PlaylistCovers, PlaylistOrder,
+    PlaylistVisibility, PublicService, Qualities, Radio, ServiceIds, SkipSegments, SongArrival,
 };
 use crate::youtube::playback::Factory;
 
@@ -172,6 +173,7 @@ impl YouTubeProvider {
             // otherwise.
             features: features(&client)
                 .with::<dyn PlaylistCovers>(client.clone())
+                .with::<dyn PlaylistOrder>(client.clone())
                 .fact(PlaylistArrival(Arrival::OldestFirst)),
             api: client,
         }
@@ -339,10 +341,15 @@ fn features(client: &Arc<YouTubeClient>) -> Features {
         .with::<dyn CollectionRadio>(client.clone())
         .with::<dyn PlaylistVisibility>(client.clone())
         .with::<dyn SkipSegments>(client.clone())
+        .with::<dyn AiMarks>(Arc::new(ai::Marks::default()))
         .fact(Keeps)
         .fact(Downloads)
         .fact(Qualities(playback::QUALITIES))
         .fact(SongArrival(Arrival::NewestFirst))
+        .fact(PublicService {
+            domain: "music.youtube.com",
+            ids: ServiceIds::YouTube,
+        })
 }
 
 #[async_trait]

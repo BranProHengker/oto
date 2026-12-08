@@ -62,6 +62,45 @@ pub(crate) async fn metadata(session: &Session, uris: &[String]) -> Result<HashM
     Ok(tracks)
 }
 
+pub(crate) async fn ai_reputations(
+    session: &Session,
+    uris: &[String],
+) -> Result<HashMap<String, bool>> {
+    let mut marks = HashMap::new();
+    batched(
+        session,
+        uris,
+        ExtensionKind::ON_PLATFORM_REPUTATION_TRAIT,
+        BATCH,
+        |batch| {
+            for entity in batch {
+                let marked = has_ai_persona(&entity.extension_data.value).unwrap_or(false);
+                marks.insert(entity.entity_uri, marked);
+            }
+            Ok(())
+        },
+    )
+    .await?;
+    Ok(marks)
+}
+
+fn has_ai_persona(bytes: &[u8]) -> Result<bool> {
+    let mut reputation = crate::spotify::pb::Reader::new(bytes);
+    while let Some((tag, value)) = reputation.field()? {
+        if tag == 9
+            && let crate::spotify::pb::Value::Bytes(verification) = value
+        {
+            let mut inner = crate::spotify::pb::Reader::new(verification);
+            while let Some((field, _)) = inner.field()? {
+                if field == 3 {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    Ok(false)
+}
+
 pub(crate) async fn extended(
     session: &Session,
     uris: &[String],

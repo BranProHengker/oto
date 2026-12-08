@@ -111,6 +111,12 @@ pub struct Stub {
     /// Provenance survives saving and replaying history.
     #[serde(skip_serializing_if = "QueueKind::is_context")]
     pub(crate) kind: QueueKind,
+    /// When the track came out, which Apple Music's AI marks check.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) released_year: Option<i32>,
+    /// Whether the service marked the track as made by AI when it listed it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) ai: bool,
 }
 
 /// One occurrence with identity, collection and provenance independent of position.
@@ -248,6 +254,8 @@ fn stub(track: &Track) -> Option<Stub> {
         explicit: track.explicit,
         from: None,
         kind: QueueKind::Context,
+        released_year: track.meta.released_year,
+        ai: track.meta.ai,
     })
 }
 
@@ -264,6 +272,11 @@ fn hydrate(stub: Stub) -> Track {
         cover: stub.cover,
         duration: Duration::from_secs_f32(stub.seconds.max(0.)),
         explicit: stub.explicit,
+        meta: music::Meta::from(music::TrackMeta {
+            released_year: stub.released_year,
+            ai: stub.ai,
+            ..music::TrackMeta::default()
+        }),
         ..Default::default()
     }
 }
@@ -906,6 +919,29 @@ impl Queue {
             .chain(self.upcoming.iter())
             .filter_map(|entry| entry.track.id.clone())
             .collect()
+    }
+
+    /// Drops every occurrence of `ids` that is still to come, keeping the current track and what
+    /// already played, so the rest of the queue leaves a song out without its history changing.
+    pub(crate) fn remove_upcoming(&mut self, ids: &[String], cx: &mut Context<Self>) {
+        if ids.is_empty() {
+            return;
+        }
+        let heard: HashSet<String> = self
+            .past
+            .iter()
+            .chain(self.current.as_ref())
+            .map(|entry| entry.uid.clone())
+            .collect();
+        let marked = |entry: &Entry| entry.track.id.as_ref().is_some_and(|id| ids.contains(id));
+        let before = self.upcoming.len() + self.source.len();
+        // shuffle lines up played songs again under their own uid, so upcoming is sifted alone
+        self.upcoming.retain(|entry| !marked(entry));
+        self.source
+            .retain(|entry| heard.contains(&entry.uid) || !marked(entry));
+        if before != self.upcoming.len() + self.source.len() {
+            self.changed(cx);
+        }
     }
 
     pub fn remove_tracks(&mut self, ids: &[String], cx: &mut Context<Self>) -> bool {

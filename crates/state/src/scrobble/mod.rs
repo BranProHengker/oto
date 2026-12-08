@@ -12,8 +12,9 @@ use std::time::{Duration, Instant, SystemTime};
 use futures::future::join_all;
 use gpui::{App, Context, Entity, SharedString, Task};
 use music::connect::Collection;
-use music::scrobble::{self, Account, KeyRefused, Link, Play, Secret, Service};
-use music::{Cause, MusicApi, Report, Stream, Track};
+use music::features::{PublicService, ServiceIds};
+use music::scrobble::{self, Account, KeyRefused, Link, Play, Secret, Service, Source, SourceIds};
+use music::{Cause, MediaKind, MusicApi, Report, Stream, Track};
 use storage::Database;
 use tokio::sync::mpsc;
 use tokio::task::{AbortHandle, JoinHandle};
@@ -22,7 +23,7 @@ use crate::devices::collection_of;
 use crate::live::ListenMode;
 use crate::playback::PlaybackEvent;
 use crate::{
-    AppSettings, Io, Network, Outcome, Playback, PlaybackState, Reconnected, Session, Toast,
+    AppSettings, Io, Network, Outcome, Playback, PlaybackState, Reconnected, Session, Shelf, Toast,
     Toasts, join,
 };
 use backlog::{Backlog, Submit};
@@ -47,7 +48,7 @@ type Told = (Account, Now);
 /// What a service should show as playing right now.
 enum Now {
     /// This play, at this position.
-    Playing(Play, Duration),
+    Playing(Box<Play>, Duration),
     /// Nothing, after a pause or the end of playback.
     Stopped,
 }
@@ -540,7 +541,7 @@ impl Scrobbling {
                 row.sent = false;
             }
         }
-        self.play = played(&track, self.started);
+        self.play = played(&track, self.started, source(&track, self.session.read(cx)));
         self.position = position;
         self.listening(true);
         self.report(Report::Playing, cx);
@@ -553,7 +554,9 @@ impl Scrobbling {
         let muted = self.muted(cx);
         for row in &mut self.rows {
             match (&self.play, muted || !row.live()) {
-                (Some(play), false) => row.tell(Now::Playing(play.clone(), self.position)),
+                (Some(play), false) => {
+                    row.tell(Now::Playing(Box::new(play.clone()), self.position))
+                }
                 _ => row.hide(),
             }
         }
@@ -794,7 +797,7 @@ fn judge(
 }
 
 /// Turns a track into a listen. A track with no artist or no title is not submittable anywhere.
-fn played(track: &Track, at: SystemTime) -> Option<Play> {
+fn played(track: &Track, at: SystemTime, source: Option<Source>) -> Option<Play> {
     let artist = track
         .artist_refs
         .first()
@@ -811,6 +814,53 @@ fn played(track: &Track, at: SystemTime) -> Option<Play> {
         duration: track.duration,
         at,
         isrc: None,
+        artists: track
+            .artist_refs
+            .iter()
+            .map(|artist| artist.name.clone())
+            .filter(|name| !name.is_empty())
+            .collect(),
+        track_number: (track.track_number > 0).then_some(track.track_number),
+        disc_number: (track.disc_number > 0).then_some(track.disc_number),
+        source,
+    })
+}
+
+/// Where `track` played, when it is a song of a public streaming service rather than a file or
+/// a song of the listener's own server. A song with no public page, such as an upload to an
+/// Apple Music library, counts as the listener's own.
+fn source(track: &Track, session: &Session) -> Option<Source> {
+    let id = track
+        .id
+        .as_deref()
+        .filter(|id| !music::is_local_id(id) && !music::is_station_id(id))?;
+    let service = session
+        .features_of(Shelf::Streaming)
+        .get::<PublicService>()?;
+    let client = session.client_of(Shelf::Streaming)?;
+    let url = client.share_url(MediaKind::Track, id)?;
+    let ids = match service.ids {
+        ServiceIds::Page => SourceIds::None,
+        ServiceIds::Spotify => SourceIds::Spotify {
+            album: track
+                .album_id
+                .as_deref()
+                .filter(|album| !album.is_empty())
+                .and_then(|album| client.share_url(MediaKind::Album, album)),
+            artists: track
+                .artist_refs
+                .iter()
+                .filter_map(|artist| artist.id.as_deref())
+                .filter_map(|artist| client.share_url(MediaKind::Artist, artist))
+                .collect(),
+        },
+        ServiceIds::YouTube => SourceIds::YouTube(id.to_owned()),
+    };
+    Some(Source {
+        domain: service.domain.to_owned(),
+        name: session.provider_name().unwrap_or_default().to_owned(),
+        url,
+        ids,
     })
 }
 

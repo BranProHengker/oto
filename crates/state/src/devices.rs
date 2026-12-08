@@ -1325,7 +1325,8 @@ async fn load(
             }
             Some(Collection::CollectionRadio(seed, id)) => {
                 let origin = Origin::collection_radio(*seed, id);
-                let (tracks, _) = origin.load(&*client, &features).await?;
+                // the other device's playback carries on here as it was, so it is taken as chosen
+                let (tracks, _) = origin.load(&*client, &features, false).await?;
                 (tracks, Some(origin))
             }
             None => (Vec::new(), None),

@@ -9,9 +9,9 @@ use gpui::{Action, App, KeyBinding, KeyBindingContextPredicate, Keystroke, Opera
 use ui::{FORM_CONTEXT, INPUT_CONTEXT, MENU_CONTEXT, TABLE_CONTEXT};
 
 use crate::{
-    CycleRepeat, DecreaseFontSize, IncreaseFontSize, NavigateBack, NavigateForward, OpenFilter,
-    OpenSearch, OpenSettings, POWERBAR_CONTEXT, Refresh, ResetFontSize, SEARCH_CONTEXT, SeekBack,
-    SeekForward, SongNext, SongPrevious, ToggleFullscreen, ToggleLyrics, ToggleMute,
+    CycleRepeat, DecreaseFontSize, FILTER_CONTEXT, IncreaseFontSize, NavigateBack, NavigateForward,
+    OpenFilter, OpenSearch, OpenSettings, POWERBAR_CONTEXT, Refresh, ResetFontSize, SEARCH_CONTEXT,
+    SeekBack, SeekForward, SongNext, SongPrevious, ToggleFullscreen, ToggleLyrics, ToggleMute,
     TogglePlayback, TogglePowerbar, ToggleQueue, ToggleShuffle, ToggleWindowFullscreen, VolumeDown,
     VolumeUp, WORKSPACE_CONTEXT,
 };
@@ -123,6 +123,12 @@ impl Shortcut {
             .any(|part| COMMAND_MODIFIERS.contains(&part));
         match (self.scope, plain) {
             (Scope::Anywhere, false) => None,
+            (Scope::Anywhere, true) if is_function_key(keystroke) => None,
+            // Command-modified playback shortcuts still work while typing in search fields, while
+            // plain keys continue typing or navigating suggestions.
+            (Scope::AwayFromText | Scope::Browsing, false) => Some(format!(
+                "{WORKSPACE_CONTEXT} && (!{INPUT_CONTEXT} || {SEARCH_CONTEXT} || {POWERBAR_CONTEXT} || {FILTER_CONTEXT})"
+            )),
             (Scope::Browsing, true) => Some(browsing_context()),
             _ => Some(format!("{WORKSPACE_CONTEXT} && !{INPUT_CONTEXT}")),
         }
@@ -511,6 +517,14 @@ fn browsing_context() -> String {
     )
 }
 
+/// Whether `keystroke` is a bare function key (`f1`–`f24`), which never inserts text.
+fn is_function_key(keystroke: &str) -> bool {
+    keystroke
+        .strip_prefix('f')
+        .and_then(|rest| rest.parse::<u8>().ok())
+        .is_some_and(|number| (1..=24).contains(&number))
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -524,6 +538,14 @@ mod tests {
         crate::bindings(&BTreeMap::new(), cx)
             .into_iter()
             .find(|binding| binding.action().as_any().is::<A>())
+            .expect("the action has a default binding")
+    }
+
+    /// The plain (unmodified) binding the default keymap gives action `A`, if any.
+    fn plain_binding_of<A: Action>(cx: &App) -> KeyBinding {
+        crate::bindings(&BTreeMap::new(), cx)
+            .into_iter()
+            .rfind(|binding| binding.action().as_any().is::<A>())
             .expect("the action has a default binding")
     }
 
@@ -602,10 +624,10 @@ mod tests {
     fn arrow_keys_yield_to_lists_menus_forms_search_and_the_powerbar(cx: &mut TestAppContext) {
         let predicates = cx.update(|cx| {
             [
-                binding_of::<VolumeUp>(cx),
-                binding_of::<VolumeDown>(cx),
-                binding_of::<SeekBack>(cx),
-                binding_of::<SeekForward>(cx),
+                plain_binding_of::<VolumeUp>(cx),
+                plain_binding_of::<VolumeDown>(cx),
+                plain_binding_of::<SeekBack>(cx),
+                plain_binding_of::<SeekForward>(cx),
             ]
         });
         let owners = [

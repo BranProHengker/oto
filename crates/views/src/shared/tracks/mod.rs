@@ -78,23 +78,22 @@ pub(crate) trait Tracks: 'static {
 pub(crate) fn first_playable(table: &Entity<TableState<TrackSource>>, cx: &App) -> Option<usize> {
     let state = table.read(cx);
     let delegate = state.delegate();
+    let source = delegate.source();
 
-    (0..delegate.row_count()).find(|display| {
-        delegate
-            .source()
-            .peek(delegate.row(*display), cx)
-            .is_some_and(|track| track.playable)
-    })
+    delegate
+        .kept()
+        .iter()
+        .position(|&row| source.peek(row, cx).is_some_and(|track| track.playable))
 }
 
 pub(crate) fn holds(table: &Entity<TableState<TrackSource>>, id: &str, cx: &App) -> bool {
     let state = table.read(cx);
     let delegate = state.delegate();
+    let source = delegate.source();
 
-    (0..delegate.row_count()).any(|display| {
-        delegate
-            .source()
-            .peek(delegate.row(display), cx)
+    delegate.kept().iter().any(|&row| {
+        source
+            .peek(row, cx)
             .is_some_and(|track| track.id.as_deref() == Some(id))
     })
 }
@@ -104,12 +103,32 @@ pub(crate) fn whence(table: &Entity<TableState<TrackSource>>, cx: &App) -> Optio
 }
 
 pub(crate) fn ordered(table: &Entity<TableState<TrackSource>>, cx: &App) -> Vec<Track> {
+    queue(table, None, cx).0
+}
+
+/// The songs the filters keep in display order, and where among them the song on source row
+/// `picked` sits. A search that hides some of them leaves them in the queue.
+pub(crate) fn queue(
+    table: &Entity<TableState<TrackSource>>,
+    picked: Option<usize>,
+    cx: &App,
+) -> (Vec<Track>, Option<usize>) {
     let state = table.read(cx);
     let delegate = state.delegate();
+    let source = delegate.source();
 
-    (0..delegate.row_count())
-        .filter_map(|display| delegate.source().at(delegate.row(display), cx))
-        .collect()
+    let mut start = None;
+    let mut tracks = Vec::with_capacity(delegate.kept().len());
+    for &row in delegate.kept() {
+        let Some(track) = source.at(row, cx) else {
+            continue;
+        };
+        if start.is_none() && picked == Some(row) {
+            start = Some(tracks.len());
+        }
+        tracks.push(track);
+    }
+    (tracks, start)
 }
 
 pub(crate) fn drop_picked(table: &Entity<TableState<TrackSource>>, cx: &mut App) {
@@ -578,12 +597,14 @@ impl TrackSource {
                 let table = self.table.clone();
                 let whence = self.whence.clone();
                 let row = cell.row;
-                let display = cell.display;
                 let press = cells::toggle(&self.playback, playing, move |playback, cx| {
                     let from = whence.as_ref().and_then(|whence| whence(cx));
-                    match table.as_ref().and_then(|table| table.upgrade()) {
-                        Some(table) => playback.start(ordered(&table, cx), display, from, cx),
-                        None => playback.start(provider.tracks(cx).to_vec(), row, from, cx),
+                    let Some(table) = table.as_ref().and_then(|table| table.upgrade()) else {
+                        playback.start(provider.tracks(cx).to_vec(), row, from, cx);
+                        return;
+                    };
+                    if let (queued, Some(start)) = queue(&table, Some(row), cx) {
+                        playback.start(queued, start, from, cx);
                     }
                 });
                 (preload, press)

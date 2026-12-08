@@ -132,6 +132,7 @@ enum Slot {
     Crossfade,
     LyricsSaveFormat,
     SponsorBlock,
+    SkipAiMusic,
     KeepTracks,
     CacheSize,
     CacheUsage,
@@ -1235,6 +1236,10 @@ impl SettingsView {
                 t!("settings-sponsorblock"),
                 t!("settings-sponsorblock-detail"),
             ),
+            Slot::SkipAiMusic => (
+                t!("settings-skip-ai-music"),
+                t!("settings-skip-ai-music-detail"),
+            ),
             Slot::KeepTracks => (
                 t!("settings-keep-tracks"),
                 t!("settings-keep-tracks-detail"),
@@ -1465,6 +1470,7 @@ impl SettingsView {
             Slot::Crossfade => self.crossfade_row(cx),
             Slot::LyricsSaveFormat => self.lyrics_save_format_row(cx),
             Slot::SponsorBlock => self.sponsorblock_row(cx),
+            Slot::SkipAiMusic => self.skip_ai_music_row(cx),
             Slot::KeepTracks => self.keep_tracks_row(cx),
             Slot::CacheSize => self.cache_size_row(cx),
             Slot::CacheUsage => self.cache_usage_row(cx),

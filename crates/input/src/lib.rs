@@ -102,6 +102,8 @@ fn browsing() -> String {
 /// and text editing. Both `cmd-` and `ctrl-` are registered for each shortcut.
 fn shared() -> Vec<KeyBinding> {
     let editing = Some(INPUT_CONTEXT);
+    let non_search_editing =
+        format!("{INPUT_CONTEXT} && !{SEARCH_CONTEXT} && !{POWERBAR_CONTEXT} && !{FILTER_CONTEXT}");
     let away_from_text = format!("{WORKSPACE_CONTEXT} && !{INPUT_CONTEXT}");
     let table = Some(TABLE_CONTEXT);
     let form = Some(FORM_CONTEXT);
@@ -195,8 +197,8 @@ fn shared() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-delete", DeleteWord, editing),
         KeyBinding::new("left", Left, editing),
         KeyBinding::new("right", Right, editing),
-        KeyBinding::new("ctrl-left", WordLeft, editing),
-        KeyBinding::new("ctrl-right", WordRight, editing),
+        KeyBinding::new("ctrl-left", WordLeft, Some(&non_search_editing)),
+        KeyBinding::new("ctrl-right", WordRight, Some(&non_search_editing)),
         KeyBinding::new("shift-left", SelectLeft, editing),
         KeyBinding::new("shift-right", SelectRight, editing),
         KeyBinding::new("shift-ctrl-left", SelectWordLeft, editing),

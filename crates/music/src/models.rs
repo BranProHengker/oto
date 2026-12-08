@@ -241,6 +241,13 @@ pub struct TrackMeta {
     /// each work's tracks with its name. Left out of a stored row when unknown.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub work: Option<String>,
+    /// The year the track came out, when the provider names it on a track listing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub released_year: Option<i32>,
+    /// Whether the service marks the track as made by AI. Only Tidal says so with every listing,
+    /// and the other services answer through [`crate::features::AiMarks`].
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub ai: bool,
 }
 
 /// What a track with no [`TrackMeta`] reads as.
@@ -249,6 +256,8 @@ static NO_META: TrackMeta = TrackMeta {
     playcount: None,
     languages: Vec::new(),
     work: None,
+    released_year: None,
+    ai: false,
 };
 
 impl TrackMeta {
@@ -712,7 +721,9 @@ pub struct TrackTags {
     pub track_total: String,
     pub disc_number: String,
     pub disc_total: String,
-    pub year: String,
+    /// The release date as the file holds it, a bare year such as `2004` or a full date such as
+    /// `2004-05-12`.
+    pub date: String,
     pub genre: String,
     pub composer: String,
     pub publisher: String,
@@ -1016,6 +1027,28 @@ impl LyricsQuery {
             .filter(|track| track.provider == provider)
             .map(|track| track.id.as_str())
     }
+
+    /// Whether `other` asks about the same song. Lengths a couple of seconds apart count as one,
+    /// since a player learns the exact length from the decoder only after a song starts, and the
+    /// lyrics found for the listed length still fit it.
+    pub fn asks_same(&self, other: &LyricsQuery) -> bool {
+        self.title == other.title
+            && self.artist == other.artist
+            && self.album == other.album
+            && self.track == other.track
+            && self.fits_length(other.duration)
+    }
+
+    /// Whether a song of `duration` is as long as the one asked about, give or take the rounding
+    /// of a listed length. A length learned where none was known is a new question.
+    pub fn fits_length(&self, duration: Duration) -> bool {
+        const TOLERANCE: Duration = Duration::from_secs(2);
+        match (self.duration.is_zero(), duration.is_zero()) {
+            (true, true) => true,
+            (false, false) => self.duration.abs_diff(duration) <= TOLERANCE,
+            _ => false,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1126,5 +1159,30 @@ mod tests {
                 "{types:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_decoded_length_asks_the_same_lyrics_question() {
+        let listed = LyricsQuery {
+            title: "Heavener".to_owned(),
+            artist: "Invent Animate".to_owned(),
+            duration: Duration::from_millis(229_000),
+            ..LyricsQuery::default()
+        };
+        let decoded = LyricsQuery {
+            duration: Duration::from_millis(229_640),
+            ..listed.clone()
+        };
+        assert!(listed.asks_same(&decoded));
+        let other_cut = LyricsQuery {
+            duration: Duration::from_secs(260),
+            ..listed.clone()
+        };
+        assert!(!listed.asks_same(&other_cut));
+        let unlisted = LyricsQuery {
+            duration: Duration::ZERO,
+            ..listed.clone()
+        };
+        assert!(!unlisted.asks_same(&listed));
     }
 }

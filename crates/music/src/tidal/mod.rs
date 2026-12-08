@@ -6,6 +6,7 @@
 //! in Sonora's own engine, so the equalizer, normalisation and the gapless join apply to Tidal
 //! as to any other provider.
 
+mod ai;
 mod auth;
 mod client;
 mod links;
@@ -19,7 +20,8 @@ use anyhow::{Context as _, Result};
 use async_trait::async_trait;
 
 use crate::features::{
-    CollectionRadio, Downloads, Keeps, PlaylistCovers, PlaylistVisibility, Qualities, Radio,
+    AiMarks, CollectionRadio, Downloads, Keeps, PlaylistCovers, PlaylistOrder, PlaylistVisibility,
+    PublicService, Qualities, Radio, ServiceIds,
 };
 use crate::tidal::auth::{Credentials, Lane};
 use crate::tidal::playback::Factory;
@@ -199,10 +201,16 @@ async fn session(client: TidalClient) -> Result<ProviderSession> {
             .with::<dyn Radio>(api.clone())
             .with::<dyn CollectionRadio>(api.clone())
             .with::<dyn PlaylistCovers>(api.clone())
+            .with::<dyn PlaylistOrder>(api.clone())
             .with::<dyn PlaylistVisibility>(api.clone())
+            .with::<dyn AiMarks>(Arc::new(ai::Marks))
             .fact(Keeps)
             .fact(Downloads)
-            .fact(Qualities(client::QUALITIES)),
+            .fact(Qualities(client::QUALITIES))
+            .fact(PublicService {
+                domain: "tidal.com",
+                ids: ServiceIds::Page,
+            }),
         api,
     })
 }

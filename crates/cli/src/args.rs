@@ -446,7 +446,7 @@ fn clock(text: &str) -> Option<u64> {
     (count <= 3).then_some(seconds)
 }
 
-/// An item to queue as typed: an address goes as it is, a path has to name a file here.
+/// An item to queue as typed: an address goes as it is, a path has to name a file or a folder here.
 fn queued(text: &str) -> Result<Item, String> {
     if item::is_address(text) {
         return Ok(Item::Link(text.to_owned()));

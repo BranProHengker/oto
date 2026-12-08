@@ -306,6 +306,8 @@ impl FullscreenView {
                     velocity: 0.,
                 };
                 self.unpark();
+                self.left = false;
+                self.inside = true;
                 self.last_pos = None;
                 self.stir(cx);
             }
@@ -386,8 +388,12 @@ impl FullscreenView {
     }
 
     fn hover(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if !hovered(window) {
+        let dragging = cx.has_active_drag();
+        if !hovered(window) && !dragging {
             return;
+        }
+        if dragging && !self.awake {
+            cx.show_cursor();
         }
         let pad = cx.theme().metrics.pad;
         let seek = self.seek.hovered(event.position, pad);
@@ -407,7 +413,7 @@ impl FullscreenView {
         let travel = self
             .last_pos
             .map_or(f64::INFINITY, |last| (event.position - last).magnitude());
-        if travel < WAKE_TRAVEL {
+        if travel < WAKE_TRAVEL && !dragging {
             if !self.awake {
                 cx.hide_cursor();
             }
@@ -428,7 +434,8 @@ impl FullscreenView {
     /// while the pointer is over the window: one set when it left stays set, and a stale flag
     /// would keep the controls up for good. A Jam invite, a panel's track menu or an artist's
     /// menu drawn over the view holds it too, since the pointer over any of them never reaches the
-    /// view and the cursor would hide under it.
+    /// view and the cursor would hide under it. A drag holds it as well, since one reports no
+    /// hover at all and the queue it may land on has to stay reachable.
     fn busy(&self, cx: &App) -> bool {
         let parked = self.volume.parked()
             || self.over_pill
@@ -442,6 +449,7 @@ impl FullscreenView {
             || self.volume.held
             || self.pending.is_some()
             || self.context_menu.is_some()
+            || cx.has_active_drag()
             || CardMenu::open(cx)
             || (self.panel.is_some() && self.aside.read(cx).menu_open())
             || Sonora::global(cx).devices.read(cx).invite().is_some()
@@ -493,8 +501,9 @@ impl FullscreenView {
     /// Follows the pointer in and out of the window, once a frame. A hover flag clears on an
     /// event the pointer has to be present for, so the ones still set when it left the window are
     /// dropped here instead. Crossing the window edge repaints on its own, so this is never late.
+    /// A drag reports no hover to check, so it holds the pointer here while one goes on.
     fn watch(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let inside = hovered(window) && !self.left;
+        let inside = (hovered(window) && !self.left) || cx.has_active_drag();
         if inside == self.inside {
             return;
         }
@@ -1021,7 +1030,6 @@ impl FullscreenView {
             sound: sound.into_any_element(),
             corner: div()
                 .flex_none()
-                .when_some(drowse(idle), |this, blur| this.blur(blur))
                 .child(self.leave(idle, false, true, cx))
                 .into_any_element(),
         };
@@ -1393,6 +1401,7 @@ impl FullscreenView {
             .relative()
             .top(px(SINK) * idle)
             .opacity(1. - idle)
+            .when_some(drowse(idle), |this, blur| this.blur(blur))
             .on_hover(cx.listener(|this, hovering: &bool, _, cx| {
                 this.over_leave = *hovering;
                 cx.notify();
@@ -1432,13 +1441,7 @@ impl FullscreenView {
             .items_center()
             .gap(px(CORNER_GAP))
             .when(hide < 1., |this| {
-                this.child(
-                    div()
-                        .relative()
-                        .top(px(SINK) * hide)
-                        .opacity(1. - hide)
-                        .child(self.pill(cx)),
-                )
+                this.child(asleep(div().child(self.pill(cx)), hide))
             })
             .child(self.leave(idle, ambient::shown(cx), false, cx))
     }
@@ -1547,10 +1550,15 @@ impl Render for FullscreenView {
         }
         self.sync_aside(cx);
         let leaving = leaving.filter(|left| *left > 0.);
-        let hide = match self.settings.read(cx).fullscreen_controls_autohide() {
+        let autohide = self.settings.read(cx).fullscreen_controls_autohide();
+        let hide = match autohide {
             FullscreenControlsAutohide::Automatic => idle,
             FullscreenControlsAutohide::AlwaysShown => 0.,
             FullscreenControlsAutohide::AlwaysHidden => 1.,
+        };
+        let leave_hide = match autohide {
+            FullscreenControlsAutohide::AlwaysShown => 0.,
+            _ => idle,
         };
         let (tall, wide, ceiling, tall_rest, wide_rest, ceiling_rest) = match room.fits(Room::Wide)
         {
@@ -1978,7 +1986,7 @@ impl Render for FullscreenView {
                     .child(
                         Rooted::new(self.bar(
                             hide,
-                            idle,
+                            leave_hide,
                             self.cover_room(switching, cx),
                             window,
                             cx,
@@ -2005,8 +2013,8 @@ impl Render for FullscreenView {
                             cx,
                         ))
                     })
-                    .when(idle < 1. || hide < 1., |this| {
-                        this.child(self.corner(hide, idle, window, cx))
+                    .when(leave_hide < 1. || hide < 1., |this| {
+                        this.child(self.corner(hide, leave_hide, window, cx))
                     }),
             })
             .when(!self.awake && self.on_show, |this| {

@@ -14,7 +14,7 @@ use crate::connect::Connect;
 use crate::cover::{self, CoverLimits};
 use crate::engine::Loudness;
 use crate::escape;
-use crate::features::{CollectionRadio, PlaylistCovers, PlaylistVisibility, Radio};
+use crate::features::{CollectionRadio, PlaylistCovers, PlaylistOrder, PlaylistVisibility, Radio};
 use crate::jellyfin::auth::{self, Credentials};
 use crate::jellyfin::session::{self, Session};
 use crate::jellyfin::wire::{self, Covers, Item, Items, Permission, PlaylistInfo};
@@ -1486,6 +1486,57 @@ impl CollectionRadio for JellyfinClient {
         from: Option<&str>,
     ) -> Result<(Vec<Track>, Option<String>)> {
         self.track_radio(id, from).await
+    }
+}
+
+#[async_trait]
+impl PlaylistOrder for JellyfinClient {
+    /// Moves one entry at a time with Jellyfin's move call, which takes the index the entry has
+    /// once it has moved. Entries that are not songs stay out of the page, so they keep their
+    /// neighbours.
+    async fn reorder_playlist(
+        &self,
+        playlist_id: &str,
+        seen: &[String],
+        wanted: &[String],
+    ) -> Result<()> {
+        let path = format!("/Playlists/{}/Items", escape::component(playlist_id));
+        let found: Items = self
+            .get(&path, &self.user().with("Fields", FIELDS))
+            .await
+            .context("cannot load the playlist")?;
+        let rows: Vec<usize> = (0..found.items.len())
+            .filter(|&index| found.items[index].is_audio())
+            .collect();
+        let listed: Vec<Option<&str>> = rows
+            .iter()
+            .map(|&index| Some(found.items[index].id.as_str()))
+            .collect();
+        crate::order::confirm(&listed, seen)?;
+        let steps = crate::order::moves(seen, wanted)?;
+        let placements = crate::order::placements(found.items.len(), &rows, &steps)?;
+        let mut entries: Vec<&str> = found
+            .items
+            .iter()
+            .map(|item| {
+                item.playlist_item_id
+                    .as_deref()
+                    .context("the playlist names no entry to move")
+            })
+            .collect::<Result<_>>()?;
+        for placement in placements {
+            let to = placement.to();
+            let path = format!(
+                "/Playlists/{}/Items/{}/Move/{to}",
+                escape::component(playlist_id),
+                escape::component(entries[placement.from]),
+            );
+            self.send(Method::POST, &path, &Query::default(), None)
+                .await
+                .context("cannot move the track")?;
+            crate::order::move_item(&mut entries, placement.from, to);
+        }
+        Ok(())
     }
 }
 

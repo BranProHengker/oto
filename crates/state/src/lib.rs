@@ -1,3 +1,4 @@
+mod ai_filter;
 mod artist;
 mod autostart;
 mod catalog;
@@ -53,6 +54,7 @@ mod vault;
 mod wake;
 mod window_shape;
 
+pub use ai_filter::AiFilter;
 pub use artist::{ArtistDetail, ArtistDetailEvent};
 pub use autostart::Autostart;
 pub use control::Control;
@@ -298,6 +300,9 @@ pub struct Sonora {
     pub playback: Entity<Playback>,
     pub portraits: Entity<Portraits>,
     pub sponsorblock: Entity<SponsorBlock>,
+    /// Takes songs marked as made by AI out of the queue. Nothing reads it; it is held so that
+    /// it keeps watching the queue.
+    pub ai_filter: Entity<AiFilter>,
     /// The window that mints YouTube's proof-of-origin token. Nothing reads it; it is held so
     /// that it keeps ticking.
     pub potoken: Entity<potoken::PoToken>,
@@ -385,6 +390,16 @@ pub fn init(
     let sponsorblock = cx.new(|cx| {
         sponsorblock::SponsorBlock::new(
             playback.clone(),
+            session.clone(),
+            settings.clone(),
+            &network,
+            cx,
+        )
+    });
+    let ai_filter = cx.new(|cx| {
+        AiFilter::new(
+            playback.clone(),
+            queue.clone(),
             session.clone(),
             settings.clone(),
             &network,
@@ -513,6 +528,7 @@ pub fn init(
 
     cx.set_global(Sonora {
         sponsorblock,
+        ai_filter,
         session,
         control,
         cover,
