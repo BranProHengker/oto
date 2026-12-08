@@ -47,6 +47,8 @@ pub fn track(source: ytmusic::Track) -> Track {
         added_at: None,
         popularity: 0,
         explicit: source.explicit,
+        track_number: 0,
+        disc_number: 0,
         tags: Vec::new(),
         meta: Meta::default(),
     }
