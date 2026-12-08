@@ -11,6 +11,7 @@
 //! from the same endpoints the web player calls, described in [`client`]. One thing is missing
 //! rather than unfinished: lyrics, which the token read off the page has no permission for.
 
+mod ai;
 mod auth;
 mod client;
 mod credits;
@@ -28,7 +29,7 @@ use async_trait::async_trait;
 
 use crate::apple::playback::Factory;
 use crate::features::{
-    Downloads, EditableLibrary, Keeps, NewReleases, Pins, PlaylistArrival, PlaylistOrder,
+    AiMarks, Downloads, EditableLibrary, Keeps, NewReleases, Pins, PlaylistArrival, PlaylistOrder,
     PublicService, Qualities, Radio, ServiceIds, SongArrival,
 };
 use crate::{

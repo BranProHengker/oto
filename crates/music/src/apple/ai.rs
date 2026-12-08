@@ -4,9 +4,9 @@ use anyhow::Result;
 use async_trait::async_trait;
 use tokio::sync::OnceCell;
 
+use crate::Track;
 use crate::ai_lists::{self, Listed};
 use crate::features::AiMarks;
-use crate::Track;
 
 /// The first year songs made by AI reached streaming services in numbers. Apple sometimes files
 /// a newer AI project under an older band of the same name, so a listed artist's songs from

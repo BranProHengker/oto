@@ -540,7 +540,9 @@ impl PlaylistCovers for YouTubeClient {
         }
         Ok(crate::features::current_cover(self, playlist_id).await)
     }
+}
 
+impl YouTubeClient {
     /// Sends `actions` to one of the listener's playlists and fails unless YouTube reports that
     /// it applied them.
     async fn edit_playlist(&self, playlist_id: &str, actions: serde_json::Value) -> Result<()> {

@@ -571,6 +571,12 @@ impl LibraryView {
     fn unconfigured(&self, cx: &App) -> bool {
         self.lead(cx).local()
             && Sonora::global(cx).session.read(cx).local_paths().is_empty()
+            && self
+                .library
+                .read(cx)
+                .state(Shelf::Local)
+                .playlists()
+                .is_empty()
             && Scan::global(cx).read(cx).progress().is_none()
     }
 

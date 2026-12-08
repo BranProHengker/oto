@@ -1208,6 +1208,7 @@ impl Session {
 
     fn restore_local(&mut self, cx: &mut Context<Self>) {
         if self.local_folders.is_empty() {
+            self.start_empty_local(cx);
             return;
         }
         self.rescan_local(false, cx);
@@ -1326,12 +1327,8 @@ impl Session {
             self.settings.update(cx, |settings, cx| {
                 settings.set_local_folders(Vec::new(), cx)
             });
-            self.local_client = None;
-            self.local_catalog = None;
-            self.local_features = Features::default();
-            self.local_task = None;
+            self.start_empty_local(cx);
             cx.notify();
-            cx.emit(SessionEvent::LocalChanged);
             return;
         }
 
@@ -1393,6 +1390,27 @@ impl Session {
     /// Whether a local scan is under way right now.
     pub fn scanning(&self) -> bool {
         self.scanning
+    }
+
+    /// Opens the local database client with no scanned folders so hybrid and local playlists stay
+    /// writable even when no local music folders are configured.
+    fn start_empty_local(&mut self, cx: &mut Context<Self>) {
+        let provider = self.local_provider.clone();
+        let io = self.io.clone();
+        self.local_task = Some(cx.spawn(async move |this, cx| {
+            let prompt: PromptSink = Arc::new(|_| {});
+            let (_tx, rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+            let signed_in = join(io.spawn(async move {
+                provider.sign_in(SignIn::Path(Vec::new()), prompt, rx).await
+            }))
+            .await;
+
+            this.update(cx, |this, cx| match signed_in {
+                Ok(session) => this.local_signed_in(session, cx),
+                Err(error) => log::warn!("session: cannot open local playlist store: {error:#}"),
+            })
+            .ok();
+        }));
     }
 
     fn local_signed_in(&mut self, session: ProviderSession, cx: &mut Context<Self>) {

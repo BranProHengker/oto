@@ -21,6 +21,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Reconcile Fullscreen controls auto-hide behavior and blur transitions between the dock, panel pill, and exit button (`Always shown` now keeps the exit control visible, and entry resets stale hover-exit state).
 - Update Windows executable resource metadata, icon (`oto.ico` / `oto.svg`), window title, and system tray tooltip to use **Oto** branding while preserving all Oto features.
 
+### Fixed
+
+- Allow saving playlists imported by link when signed into a streaming provider without any local music folders configured.
+
 ## [2.3.9] - 2026-12-06
 
 ### Added
