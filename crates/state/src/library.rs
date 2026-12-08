@@ -797,7 +797,7 @@ impl Library {
     /// `item` joins the favorites when `previous` is `None` and leaves them otherwise.
     fn send_saved<S: Savable>(
         &mut self,
-        mut item: S,
+        item: S,
         previous: Option<S>,
         wait: Option<oneshot::Receiver<bool>>,
         completion: Option<oneshot::Sender<bool>>,
@@ -2236,7 +2236,7 @@ impl Library {
 
         for shelf in [Shelf::Streaming, Shelf::Local] {
             let changes = std::mem::take(&mut changes[shelf.slot()]);
-            if changes.is_empty() || self.refuse_guest(shelf, cx) {
+            if changes.is_empty() || (shelf == Shelf::Streaming && self.session.read(cx).guest()) {
                 continue;
             }
             let Some(client) = self.session.read(cx).client_of(shelf) else {
