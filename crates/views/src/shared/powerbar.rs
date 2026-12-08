@@ -1,8 +1,9 @@
 use gpui::accesskit::Role;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Global, Pixels,
-    Render, ScrollHandle, SharedString, SpringConfig, Window, anchored, deferred, div, point, px,
+    AnyElement, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable as _,
+    Global, Pixels, Render, ScrollHandle, SharedString, SpringConfig, Window, anchored, deferred,
+    div, point, px,
 };
 use i18n::t;
 use input::{POWERBAR_CONTEXT, PowerbarDetails, PowerbarQueue};
