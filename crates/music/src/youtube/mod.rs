@@ -337,6 +337,7 @@ impl Default for YouTubeProvider {
 /// but it lists the latest like first.
 fn features(client: &Arc<YouTubeClient>) -> Features {
     Features::default()
+        .fact(crate::features::ArtistBios)
         .with::<dyn Radio>(client.clone())
         .with::<dyn CollectionRadio>(client.clone())
         .with::<dyn PlaylistVisibility>(client.clone())

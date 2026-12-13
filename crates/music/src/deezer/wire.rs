@@ -7,8 +7,8 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::{
-    AccountChoice, Album, ArtistRef, Credit, Genre, GenreItem, GenreSection, Meta, Playlist,
-    ReleaseType, SavedArtist, Track, UserProfile, calendar, escape,
+    AccountChoice, Album, ArtistRef, CoverOrigin, Credit, Genre, GenreItem, GenreSection, Meta,
+    Playlist, ReleaseType, SavedArtist, Track, UserProfile, calendar, escape,
 };
 
 /// Sets a smart tracklist's id apart from a playlist's, so a later lookup knows to ask for
@@ -494,7 +494,13 @@ pub fn playlist(value: &Value, user_id: &str) -> Option<Playlist> {
     // a playlist with no picture of its own answers with a collage of four album hashes, and
     // PICTURE_TYPE is what says the url is built under `cover` rather than `playlist`
     let md5 = text(value, &["PLAYLIST_PICTURE", "picture"]);
-    let kind = text(value, &["PICTURE_TYPE"]).unwrap_or("playlist");
+    let picture_type = text(value, &["PICTURE_TYPE"]);
+    let cover_origin = match (picture_type, md5) {
+        (Some("cover"), _) => CoverOrigin::Provider,
+        (Some("playlist"), Some(_)) => CoverOrigin::Own { fallback: None },
+        _ => CoverOrigin::Unknown,
+    };
+    let kind = picture_type.unwrap_or("playlist");
     Some(Playlist {
         id: playlist_id,
         name: plain(value, &["TITLE", "title"]).unwrap_or_default(),
@@ -508,6 +514,7 @@ pub fn playlist(value: &Value, user_id: &str) -> Option<Playlist> {
             .unwrap_or_else(|| truthy(value, &["public"])),
         cover: image(kind, md5, 300)
             .or_else(|| text(value, &["picture_medium"]).map(str::to_owned)),
+        cover_origin,
         track_count: number(value, &["NB_SONG", "nb_tracks"]).unwrap_or(0) as u32,
         modified_at: when(value, &["DATE_MOD"]),
         read_only: false,
@@ -652,6 +659,7 @@ fn made(id: String, name: &str, cover: Option<String>, track_count: u32) -> Play
         blend: false,
         public: true,
         cover,
+        cover_origin: CoverOrigin::Unknown,
         track_count,
         modified_at: None,
         read_only: false,

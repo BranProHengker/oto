@@ -8,7 +8,7 @@ use gpui::{
     AnyElement, AnyView, App, Bounds, ClickEvent, Context, Corners, Entity, FocusHandle,
     FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent,
     MouseUpEvent, Pixels, Point, Render, ScrollEvent, SharedString, SpringConfig, SpringState,
-    Stateful, Task, TextShadow,
+    Stateful, StyleRefinement, Task, TextShadow,
 };
 use gpui::{Div, Window, anchored, canvas, deferred, div, phi, point, px, rems};
 use i18n::t;
@@ -21,8 +21,8 @@ use state::{
 };
 use ui::{
     ActiveTheme as _, Artwork, Badge, Button, Flight, Motion, Motioned as _, Popup, Room,
-    Scrollbar, Scrubber, ScrubberState, Springs, Sprung, TabBar, Text, Visualizer, Zoom, clock,
-    entering, snapped,
+    Scrollbar, Scrubber, ScrubberState, Springs, Sprung, TabBar, Text, Zoom, clock, entering,
+    snapped,
 };
 
 use crate::chrome::{
@@ -35,7 +35,7 @@ use crate::shared::transport::{
     COVER_FLIGHT, CoverFade, CoverRoom, ShellSwap, clock_ems, end_clock, fraction, like, moved,
     transport,
 };
-use crate::shared::visualizer::VisualizerDrive;
+use crate::shared::visualizer::{SpectrumLook, SpectrumView, VisualizerDrive};
 use crate::shared::volume::{
     RisingVolume, VOLUME_BUBBLE_LIFT, VOLUME_RISE, VolumeHost, rising_volume, volume_slider,
 };
@@ -160,6 +160,8 @@ pub struct FullscreenView {
     rest: Option<Task<()>>,
     focus: FocusHandle,
     visualizer: VisualizerDrive,
+    /// The view the spectrum is drawn through, which the levels moving redraw alone.
+    spectrum: Entity<SpectrumView>,
     root_bounds: Rc<Cell<Bounds<Pixels>>>,
     /// How far the cover is scaled as it flies in from the player bar.
     cover_zoom: Rc<Cell<Zoom>>,
@@ -238,6 +240,9 @@ impl FullscreenView {
             aside.strip();
             aside.set_shown(false, cx);
         });
+        let visualizer = VisualizerDrive::default();
+        let spectrum = cx.new(|_| SpectrumView::new(visualizer.clone()));
+        visualizer.draw_through(spectrum.entity_id());
         let me = cx.entity_id();
         let playlist_scrollbar = cx.new(|_| Scrollbar::inset().watching(me));
 
@@ -273,7 +278,8 @@ impl FullscreenView {
             spring_beat: Instant::now(),
             rest: None,
             focus: cx.focus_handle(),
-            visualizer: VisualizerDrive::default(),
+            visualizer,
+            spectrum,
             root_bounds: Rc::new(Cell::new(Bounds::default())),
             cover_zoom: Rc::default(),
             on_show: false,
@@ -1039,9 +1045,8 @@ impl FullscreenView {
             // The bar occludes the page, whose own listener would never hear the pointer here.
             .on_mouse_move(cx.listener(Self::hover))
             .on_click(|_, _, cx| cx.stop_propagation());
-        // It stands on the player's own ground. The border along the bar's top keeps its width
-        // here and draws nothing, so the controls inside stand where the bar has them.
-        let base = base.border_t_1().border_color(gpui::transparent_black());
+        // It stands on the player's own ground. The bar's top line takes no room, so nothing
+        // here stands in for it and the controls inside stand where the bar has them.
         PlayerBar::arrange(base, parts, window, cx)
     }
 
@@ -1712,18 +1717,39 @@ impl Render for FullscreenView {
             self.panel.is_some() && visualizer_presence > 0. && root.size.height > Pixels::ZERO;
         let mut spectrum: Vec<AnyElement> = Vec::new();
         if visualizer_presence > 0. {
-            spectrum.push(
-                Visualizer::new(self.visualizer.levels(), visualizer_max)
-                    .opacity(visualizer_presence)
-                    .style_kind(style)
-                    .when_some(visualizer_tint, |this, tint| this.tint(tint))
-                    .when_some(corner, |this, radius| this.corner_radius(radius))
+            let look = SpectrumLook {
+                max: visualizer_max,
+                style,
+                tint: visualizer_tint,
+                corner,
+            };
+            let changed = self
+                .spectrum
+                .update(cx, |spectrum, _| spectrum.set_look(look));
+            let place = StyleRefinement::default()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .h(visualizer_max);
+            // A spectrum whose look changed is drawn along with the player this frame, and
+            // otherwise replays or, as its levels move, draws alone.
+            spectrum.push(match changed {
+                true => div()
                     .absolute()
                     .left_0()
                     .right_0()
                     .bottom_0()
+                    .h(visualizer_max)
+                    .child(self.spectrum.clone())
                     .into_any_element(),
-            );
+                false => self
+                    .spectrum
+                    .clone()
+                    .cached(place)
+                    .island()
+                    .into_any_element(),
+            });
         }
         // Straight over the visualizer and under the controls: a backdrop blurs only what is
         // painted before it, so the bars stop reading through the transport while the title
@@ -1922,7 +1948,14 @@ impl Render for FullscreenView {
                             .size_full()
                         })
                         .child(entering(
-                            div().size_full().min_h_0().child(self.aside.clone()),
+                            div().size_full().min_h_0().child(
+                                self.aside
+                                    .clone()
+                                    .cached(StyleRefinement::default().size_full())
+                                    .when(self.panel == Some(SideTab::Lyrics), |this| {
+                                        this.island()
+                                    }),
+                            ),
                             switching,
                         ))
                         .into_any_element()

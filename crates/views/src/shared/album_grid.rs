@@ -8,6 +8,7 @@ use gpui::{
 use music::Album;
 use state::Playback;
 
+use crate::chrome::Chrome;
 use crate::shared::cards;
 
 pub(crate) const CARD_MIN: Pixels = px(130.);
@@ -59,6 +60,24 @@ impl CardLayout {
         }
     }
 
+    /// This packing, made for `landing`, stretched across `available` while the page slides
+    /// towards `landing`. The columns stay and cards and gaps scale with the page, keeping their
+    /// fractions, which gpui glides until the slide lands on the packing itself.
+    fn stretched(self, available: Pixels, landing: Pixels) -> Self {
+        let room = available.max(CARD_MIN);
+        let card = self.card * (room / landing.max(CARD_MIN));
+        let gap = match self.columns > 1 {
+            true => (room - card * self.columns as f32) / (self.columns - 1) as f32,
+            false => Pixels::ZERO,
+        };
+        Self {
+            card,
+            gap,
+            wide: 0,
+            ..self
+        }
+    }
+
     /// The room left of the card in `column`, which is nothing for the first one.
     pub(crate) fn lead(&self, column: usize) -> Pixels {
         match column {
@@ -83,9 +102,16 @@ impl CardGrid {
         }
     }
 
-    /// How cards fill `available` on the window's device pixels.
-    pub(crate) fn layout(available: Pixels, window: &Window) -> CardLayout {
-        CardLayout::new(available, window.scale_factor())
+    /// How cards fill `available` on the window's device pixels. While a sidebar slides, the
+    /// grid packs the width it lands on and stretches that across the page, so its columns
+    /// change once as the slide starts rather than at every step the page crosses.
+    pub(crate) fn layout(available: Pixels, window: &Window, cx: &App) -> CardLayout {
+        let landing = available + Chrome::landing(window, cx);
+        let landed = CardLayout::new(landing, window.scale_factor());
+        match landing == available {
+            true => landed,
+            false => landed.stretched(available, landing),
+        }
     }
 
     pub(crate) fn children(mut self, cards: impl IntoIterator<Item = AnyElement>) -> Self {
@@ -374,5 +400,22 @@ mod tests {
     fn a_single_column_has_no_gap() {
         let layout = CardLayout::new(CARD_MIN, 1.);
         assert_eq!(layout.gap, Pixels::ZERO);
+    }
+
+    #[test]
+    fn a_stretched_row_keeps_its_columns_and_spans_the_page() {
+        for (landing, scale, landed) in layouts() {
+            for available in [landing * 0.7, landing * 1.3] {
+                let stretched = landed.stretched(available, landing);
+                let columns = stretched.columns as f32;
+                let row = stretched.card * columns + stretched.gap * (columns - 1.);
+                assert_eq!(stretched.columns, landed.columns);
+                assert!(stretched.gap >= Pixels::ZERO, "{landing:?} at {scale}");
+                assert!(
+                    (row - available.max(CARD_MIN)).abs() < px(0.01) || landed.columns == 1,
+                    "{landing:?} at {scale} stretched to {available:?} spans {row:?}"
+                );
+            }
+        }
     }
 }

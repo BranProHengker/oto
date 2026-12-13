@@ -207,6 +207,7 @@ fn listed(found: &Listed) -> Option<Playlist> {
             .as_deref()
             .filter(|url| wire::fetchable(url))
             .map(str::to_owned),
+        cover_origin: crate::CoverOrigin::Unknown,
         track_count: 0,
         modified_at: None,
         read_only: false,

@@ -305,6 +305,7 @@ impl SidebarRight {
                 .lyrics_aside
                 .clone()
                 .cached(StyleRefinement::default().size_full())
+                .island()
                 .into_any_element(),
         }
     }
@@ -317,6 +318,7 @@ impl Render for SidebarRight {
         }
 
         let theme = *cx.theme();
+        let foot = super::foot_radius(window, cx);
         let dual = self.order.len() > 1;
         let total_width = if dual { self.width * 2. } else { self.width };
         let min_w = if dual { MIN_WIDTH * 2. } else { MIN_WIDTH };
@@ -337,6 +339,7 @@ impl Render for SidebarRight {
                 cx.notify();
             }))
             .when(!theme.transparent, |this| this.bg(theme.sidebar))
+            .rounded_br(foot)
             .border_color(gpui::transparent_black())
             .child(match self.order.as_slice() {
                 [left, right, ..] => {

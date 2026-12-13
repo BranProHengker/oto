@@ -1,5 +1,6 @@
 pub(crate) mod about;
 pub(crate) mod adaptive;
+pub(crate) mod ahead;
 pub(crate) mod album_grid;
 pub(crate) mod ambient;
 pub(crate) mod animation;
@@ -17,6 +18,7 @@ pub(crate) mod local;
 pub(crate) mod menus;
 pub(crate) mod nav;
 pub(crate) mod now_playing;
+pub(crate) mod overlay;
 pub(crate) mod page;
 pub(crate) mod picks;
 pub(crate) mod pins;

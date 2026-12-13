@@ -167,6 +167,7 @@ fn main() -> ExitCode {
             Arc::new(music::spotify::SpotifyLyrics::from_env()),
             Arc::new(music::youtube::YouTubeLyrics::new()),
             Arc::new(music::binimum::Binimum::new()),
+            Arc::new(music::unison::Unison::new()),
             Arc::new(music::musixmatch::Musixmatch::new()),
             Arc::new(music::lrclib::LrcLib::new()),
             Arc::new(music::kugou::Kugou::new()),
@@ -436,7 +437,7 @@ fn open_window(cx: &mut App) {
     let look = settings.look();
     let background = ui::backdrop(look.blur_window, look.transparent);
 
-    cx.open_window(
+    let opening = cx.open_window(
         WindowOptions {
             window_bounds: Some(placement),
             display_id,
@@ -477,8 +478,10 @@ fn open_window(cx: &mut App) {
             state::remember_window(window, cx);
             cx.new(|cx| Root::new(session, library, playback, queue, window, cx))
         },
-    )
-    .expect("failed to open window");
+    );
+    // gpui opens the window on the app's next turn, and Sonora cannot run without it.
+    cx.spawn(async move |_| opening.await.expect("failed to open window"))
+        .detach();
 }
 
 // DWM only offers two rounded presets (no arbitrary radius), so the four `Rounding` choices

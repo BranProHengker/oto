@@ -350,7 +350,7 @@ fn group_albums(parsed: &[Tagged]) -> Vec<Album> {
                 .cloned()
                 .unwrap_or_else(|| wire::shared_artists(&tracks));
             let name = tracks[0].album.clone();
-            let year = album_year(indices, parsed);
+            let (year, release_date) = album_date(indices, parsed);
             let release = indices
                 .iter()
                 .find_map(|&i| parsed[i].release)
@@ -368,6 +368,7 @@ fn group_albums(parsed: &[Tagged]) -> Vec<Album> {
                 &album_artists,
                 &tracks,
                 year,
+                release_date,
                 release,
                 label,
             ))
@@ -375,14 +376,21 @@ fn group_albums(parsed: &[Tagged]) -> Vec<Album> {
         .collect()
 }
 
-/// The year an album is dated by: the first year any of its tracks carries, and the year in its
-/// folder's name when none of them does. The years come from the scan's own reads, so dating an
-/// album of a hundred tracks costs nothing on top.
-fn album_year(indices: &[usize], parsed: &[Tagged]) -> i32 {
+/// The year and full release date an album is dated by: the first track carrying a release date,
+/// falling back to the track's year or the year in its folder's name. The dates come from the
+/// scan's own reads, so dating an album of a hundred tracks costs nothing on top.
+fn album_date(indices: &[usize], parsed: &[Tagged]) -> (i32, String) {
     indices
         .iter()
-        .map(|&i| parsed[i].year)
-        .find(|year| *year > 0)
+        .find(|&&i| !parsed[i].release_date.is_empty())
+        .map(|&i| (parsed[i].year, parsed[i].release_date.clone()))
+        .or_else(|| {
+            indices
+                .iter()
+                .map(|&i| parsed[i].year)
+                .find(|year| *year > 0)
+                .map(|year| (year, year.to_string()))
+        })
         .or_else(|| {
             parsed[indices[0]]
                 .track
@@ -391,8 +399,9 @@ fn album_year(indices: &[usize], parsed: &[Tagged]) -> i32 {
                 .and_then(wire::path_from_track_id)
                 .and_then(Path::parent)
                 .and_then(|dir| dated(&folder_name(dir)).1)
+                .map(|year| (year, year.to_string()))
         })
-        .unwrap_or(0)
+        .unwrap_or_else(|| (0, String::new()))
 }
 
 /// Groups track credits by artist id, keeping the first spelling and best available cover.

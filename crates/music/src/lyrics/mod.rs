@@ -17,6 +17,8 @@ use crate::{Lyrics, LyricsHit, LyricsLine, LyricsQuery, LyricsWord, Voice};
 
 /// The provider that reads a local file's own tags.
 pub const LOCAL: &str = "Local";
+/// Unison, the crowdsourced word-synced lyrics database of Better Lyrics.
+pub const UNISON: &str = "Unison";
 
 pub const CLOSE_ENOUGH: u64 = 3;
 pub const WAY_OFF: u64 = 10;
@@ -147,6 +149,7 @@ pub fn matches(query: &LyricsQuery, title: &str, artist: &str, duration: Option<
         album: None,
         duration,
         writers: Vec::new(),
+        attribution: None,
     };
     matched(query, &hit)
 }
@@ -817,6 +820,7 @@ mod tests {
             album: None,
             duration: Some(Duration::from_secs(seconds)),
             writers: Vec::new(),
+            attribution: None,
         }
     }
 

@@ -226,6 +226,7 @@ fn session(client: JellyfinClient, profile: crate::UserProfile) -> ProviderSessi
     ProviderSession {
         profile,
         features: Features::default()
+            .fact(crate::features::ArtistBios)
             .with::<dyn Radio>(api.clone())
             .with::<dyn CollectionRadio>(api.clone())
             .with::<dyn PlaylistCovers>(api.clone())

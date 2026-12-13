@@ -13,7 +13,7 @@ use crate::chrome::Chrome;
 use crate::shared::blend::Joined;
 use crate::shared::cells;
 use i18n::t;
-use music::features::Playcounts;
+use music::features::{ArtistBios, Playcounts};
 use music::{SavedArtist, Track};
 use state::{AppSettings, ArtistDetail, Origin, Playback, Shelf, Sonora};
 use ui::ActiveTheme as _;
@@ -632,7 +632,7 @@ impl ArtistView {
             return Pixels::ZERO;
         }
 
-        let grid = CardGrid::layout(self.width, window);
+        let grid = CardGrid::layout(self.width, window, cx);
         let card = Card::tile_height(grid.card, window, cx);
         card * rows as f32 + release_gap(window) * rows.saturating_sub(1) as f32
     }
@@ -703,7 +703,7 @@ impl ArtistView {
     /// so the same releases stay where they were. The row heights are uniform here, so the
     /// anchor is the first card of that row and nothing but the packing has to be remembered.
     fn hold_releases(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let grid = CardGrid::layout(self.width, window);
+        let grid = CardGrid::layout(self.width, window, cx);
         let columns = grid.columns.max(1);
         let tile = Card::tile_height(grid.card, window, cx);
         let (was_columns, was_tile) = (self.release_columns, self.release_tile);
@@ -813,7 +813,7 @@ impl ArtistView {
             false => cards::release_filters(local, albums.iter().map(|album| album.release_type)),
         };
 
-        let grid = CardGrid::layout(self.width, window);
+        let grid = CardGrid::layout(self.width, window, cx);
         let gap = release_gap(window);
         let releases = match loading {
             true => div()
@@ -965,7 +965,7 @@ impl ArtistView {
         notify: &Rc<dyn Fn(&mut App)>,
         cx: &mut App,
     ) -> Vec<AnyElement> {
-        let grid = CardGrid::layout(self.width, window);
+        let grid = CardGrid::layout(self.width, window, cx);
         let card = grid.card;
         let columns = grid.columns.max(1);
         let detail = self.detail.read(cx);
@@ -1224,8 +1224,19 @@ impl ArtistView {
         )
     }
 
+    /// The About the artist card, left out when the artist's provider keeps no biographies.
     fn about(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let artist = self.detail.read(cx).artist()?;
+        let detail = self.detail.read(cx);
+        let shelf = Shelf::of(detail.id()?);
+        if !Sonora::global(cx)
+            .session
+            .read(cx)
+            .features_of(shelf)
+            .has::<ArtistBios>()
+        {
+            return None;
+        }
+        let artist = detail.artist()?;
         let card = AboutArtist::new("artist-about", artist.name.clone())
             .cover(artist.cover_large.clone())
             .biography(artist.biography.clone())

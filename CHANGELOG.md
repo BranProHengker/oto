@@ -7,6 +7,22 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Add **Favorites** filter on album and playlist pages, plus revealing local songs in folder and opening albums from the song page hero.
+- Add multi-song drag-and-drop into playlists and the upcoming queue, and hover prefetching for tracks, albums, playlists, and searches.
+- Add Unison lyrics attribution, Soloist output-device fallback toast, and local full release-date album sorting.
+
+### Changed
+
+- Open cached playlists instantly while refreshing changes in the background, and hide empty table columns automatically.
+- Reduce idle CPU usage in fullscreen/workspace rendering, wave glow shaders, and backdrop scrolling.
+
+### Fixed
+
+- Hold playlist track removals until the undo toast dismisses, reconcile local playlist track counts, and remove played tracks from queue history.
+- Keep playlist cover removal available only when a playlist has its own cover, preserve drag-selection past input edges, and fix keyboard shortcuts/scrolling behavior.
+
 ## [2.3.10] - 2026-12-08
 
 ### Added

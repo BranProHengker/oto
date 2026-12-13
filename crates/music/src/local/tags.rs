@@ -1,7 +1,7 @@
-use std::fs::File;
+use std::fs::{File, FileTimes};
 use std::io::Read as _;
 use std::ops::RangeInclusive;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
@@ -290,10 +290,51 @@ pub fn write_date(path: &Path, value: &str) -> Result<()> {
     update(path, |tag| set_date(tag, value))
 }
 
+/// Runs `write` on the file at `path`. With `keep_dates` the file gets back the access and
+/// modification times it had before, so its date added in the library stays where it was.
+pub fn rewrite(
+    path: &Path,
+    keep_dates: bool,
+    write: impl FnOnce(&Path) -> Result<()>,
+) -> Result<()> {
+    if !keep_dates {
+        return write(path);
+    }
+    let before = std::fs::metadata(path)
+        .with_context(|| format!("cannot read the dates of {}", path.display()))?;
+    write(path)?;
+    let mut times = FileTimes::new();
+    if let Ok(modified) = before.modified() {
+        times = times.set_modified(modified);
+    }
+    if let Ok(accessed) = before.accessed() {
+        times = times.set_accessed(accessed);
+    }
+    File::options()
+        .write(true)
+        .open(path)
+        .and_then(|file| file.set_times(times))
+        .with_context(|| format!("cannot restore the dates of {}", path.display()))
+}
+
 /// Applies `change` to every tag the file holds, adding its primary tag when it has none, so a
 /// player that reads a secondary tag such as ID3v1 sees the edit too. A leading ID3v2.3 tag is
 /// saved as ID3v2.3 again, since players that cannot read ID3v2.4 fall back to the stale ID3v1.
 fn update(path: &Path, change: impl Fn(&mut Tag)) -> Result<()> {
+    if let Some(draft) = Draft::beside(path) {
+        let outcome = edit_in_place(&draft.path, &change);
+        if outcome.is_ok()
+            && let Err(error) = draft.replace()
+        {
+            log::debug!("tags: cannot replace {}: {error}", path.display());
+            return edit_in_place(path, change);
+        }
+        return outcome;
+    }
+    edit_in_place(path, change)
+}
+
+fn edit_in_place(path: &Path, change: impl Fn(&mut Tag)) -> Result<()> {
     let mut tagged = Probe::open(path)
         .with_context(|| format!("cannot open {}", path.display()))?
         .read()
@@ -321,6 +362,56 @@ fn update(path: &Path, change: impl Fn(&mut Tag)) -> Result<()> {
         drop_stacked_id3v2(path)?;
     }
     Ok(())
+}
+
+/// A copy of a file in its own folder, which takes the edit and then replaces the file. The copy
+/// keeps the file's name after a hidden prefix, since lofty tells the format by the extension, and
+/// a copy that never replaced the file is removed when dropped.
+struct Draft {
+    path: PathBuf,
+    target: PathBuf,
+}
+
+impl Draft {
+    /// Copies `path` beside the file it names, following a symbolic link so the link survives the
+    /// move. `None` when the copy cannot be made, or when a file of the copy's name is already
+    /// there, which is left alone.
+    fn beside(path: &Path) -> Option<Self> {
+        let target = std::fs::canonicalize(path).ok()?;
+        let name = target.file_name()?.to_string_lossy();
+        let draft = target.with_file_name(format!(".sonora-{name}"));
+        let mut copy = File::options()
+            .write(true)
+            .create_new(true)
+            .open(&draft)
+            .inspect_err(|error| log::debug!("tags: cannot copy {}: {error}", path.display()))
+            .ok()?;
+        let draft = Self {
+            path: draft,
+            target,
+        };
+        let copied = File::open(&draft.target).and_then(|mut original| {
+            std::io::copy(&mut original, &mut copy)?;
+            copy.set_permissions(original.metadata()?.permissions())
+        });
+        if let Err(error) = copied {
+            log::debug!("tags: cannot copy {}: {error}", path.display());
+            return None;
+        }
+        Some(draft)
+    }
+
+    /// Moves the edited copy over the file. A decoder holding the file open goes on reading the
+    /// replaced one until it closes it.
+    fn replace(self) -> std::io::Result<()> {
+        std::fs::rename(&self.path, &self.target)
+    }
+}
+
+impl Drop for Draft {
+    fn drop(&mut self) {
+        std::fs::remove_file(&self.path).ok();
+    }
 }
 
 fn leads_with_id3v23(path: &Path) -> bool {

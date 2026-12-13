@@ -13,6 +13,8 @@ use state::{Io, Outcome, Shelf, Sonora, Toast, Toasts};
 use ui::{ActiveTheme as _, Button, Modal};
 use ui::{Dismiss, FORM_CONTEXT, Input, Submit};
 
+use crate::shared::overlay::Overlay;
+
 #[derive(Clone, Debug)]
 pub struct MatchedItem {
     pub title: String,
@@ -465,6 +467,12 @@ fn clean_query(s: &str) -> String {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+impl Overlay for PlaylistImporter {
+    fn open(&self, _: &Window, _: &App) -> bool {
+        self.open
+    }
 }
 
 impl Render for PlaylistImporter {

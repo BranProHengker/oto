@@ -117,6 +117,10 @@ pub struct Stub {
     /// Whether the service marked the track as made by AI when it listed it.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(crate) ai: bool,
+    /// Whether this upcoming song is one that already played and shuffle lined up again, so a
+    /// restart counts it once in the collection.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) replay: bool,
 }
 
 /// One occurrence with identity, collection and provenance independent of position.
@@ -238,6 +242,8 @@ struct Taken {
     entry: Entry,
     index: usize,
     batch: u64,
+    /// Whether the track came out of the queue history rather than what is still to come.
+    played: bool,
 }
 
 fn stub(track: &Track) -> Option<Stub> {
@@ -256,6 +262,7 @@ fn stub(track: &Track) -> Option<Stub> {
         kind: QueueKind::Context,
         released_year: track.meta.released_year,
         ai: track.meta.ai,
+        replay: false,
     })
 }
 
@@ -303,16 +310,23 @@ fn record<'a>(
         });
         Some(stub)
     };
-    let past = past[past.len().saturating_sub(KEPT_PAST)..]
+    let past = &past[past.len().saturating_sub(KEPT_PAST)..];
+    let heard: HashSet<&str> = past
         .iter()
-        .filter_map(&mut save)
+        .chain(current)
+        .map(|entry| entry.uid.as_str())
         .collect();
-    let current = current.and_then(&mut save);
     let upcoming = upcoming
         .filter(|entry| entry.kind != QueueKind::Suggested)
         .take(KEPT_UPCOMING)
-        .filter_map(save)
+        .filter_map(|entry| {
+            let mut stub = save(entry)?;
+            stub.replay = heard.contains(entry.uid.as_str());
+            Some(stub)
+        })
         .collect();
+    let past = past.iter().filter_map(&mut save).collect();
+    let current = current.and_then(&mut save);
     Resume {
         provider: provider.to_owned(),
         position: 0.,
@@ -719,6 +733,7 @@ impl Queue {
             let origin = stub.from.and_then(|index| origins.get(index).cloned());
             Entry::new(hydrate(stub), origin, kind)
         };
+        let replays: Vec<bool> = resume.upcoming.iter().map(|stub| stub.replay).collect();
         self.past = resume.past.into_iter().map(entry).collect();
         self.current = resume.current.map(entry);
         self.upcoming = resume.upcoming.into_iter().map(entry).collect();
@@ -734,11 +749,17 @@ impl Queue {
                 .filter(|entry| entry.kind == QueueKind::Context)
                 .for_each(|entry| entry.origin = Some(origin.clone()));
         }
+        let fresh = self
+            .upcoming
+            .iter()
+            .zip(&replays)
+            .filter(|(_, replay)| !**replay)
+            .map(|(entry, _)| entry);
         self.source = source_of(
             self.past
                 .iter()
                 .chain(self.current.as_ref())
-                .chain(self.upcoming.iter())
+                .chain(fresh)
                 .cloned(),
         );
         self.changed(cx);
@@ -996,6 +1017,7 @@ impl Queue {
                 entry: entry.clone(),
                 index: kept,
                 batch: self.suggested,
+                played: false,
             });
             false
         });
@@ -1347,13 +1369,20 @@ impl Queue {
         self.changed(cx);
     }
 
-    /// Removes an upcoming song or suggestion, retaining its position for Undo.
+    /// Removes a played or upcoming song or suggestion, retaining its position for Undo.
+    /// The current song cannot be removed this way.
     pub fn remove(&mut self, position: QueuePosition, cx: &mut Context<Self>) {
-        let QueuePosition::Upcoming(index) = position else {
-            return;
-        };
-        let Some(entry) = self.upcoming.remove(index) else {
-            return;
+        let (entry, index, played) = match position {
+            QueuePosition::Past(index) if index < self.past.len() => {
+                (self.past.remove(index), index, true)
+            }
+            QueuePosition::Upcoming(index) => {
+                let Some(entry) = self.upcoming.remove(index) else {
+                    return;
+                };
+                (entry, index, false)
+            }
+            QueuePosition::Past(_) | QueuePosition::Current => return,
         };
         self.changed(cx);
         self.report_removal(
@@ -1361,6 +1390,7 @@ impl Queue {
                 entry,
                 index,
                 batch: self.suggested,
+                played,
             },
             cx,
         );
@@ -1417,19 +1447,31 @@ impl Queue {
     }
 
     /// Restores removals newest first, clamping positions to today's queue. Occurrences already
-    /// played and recommendations from a replaced batch are not restored.
+    /// played and recommendations from a replaced batch are not restored. A song taken from the
+    /// history goes back there unless the queue holds that occurrence again by then.
     fn put_back(&mut self, removed: Vec<Taken>, cx: &mut Context<Self>) {
         // A reset or shuffle may have restored the same occurrence already. Identities
         // distinguish those from separate additions of the same song.
-        let restoring: HashSet<_> = removed.iter().map(|taken| &taken.entry.uid).collect();
+        let restoring: HashSet<_> = removed
+            .iter()
+            .filter(|taken| !taken.played)
+            .map(|taken| &taken.entry.uid)
+            .collect();
         self.upcoming
             .retain(|entry| !restoring.contains(&entry.uid));
         for Taken {
             entry,
             index,
             batch,
+            played,
         } in removed.into_iter().rev()
         {
+            if played {
+                if self.position(&entry.uid).is_none() {
+                    self.past.insert(index.min(self.past.len()), entry);
+                }
+                continue;
+            }
             if (entry.kind == QueueKind::Suggested && batch != self.suggested)
                 || self.current_uid() == Some(&entry.uid)
                 || self.past.iter().any(|played| played.uid == entry.uid)
@@ -1460,12 +1502,15 @@ impl Queue {
     }
 
     /// Starts the queue over from its first song, for repeat all. What was queued by hand joins
-    /// the collection it played in, so the next loop has no stale hand-queued run.
+    /// the collection it played in, so the next loop has no stale hand-queued run. A song that
+    /// shuffle lined up again after it played comes round once.
     pub fn rewind(&mut self, cx: &mut Context<Self>) -> Option<Track> {
         self.drop_suggested();
         let mut entries = std::mem::take(&mut self.past);
         entries.extend(self.current.take());
         entries.extend(self.upcoming.drain(..));
+        let mut seen = HashSet::new();
+        entries.retain(|entry| seen.insert(entry.uid.clone()));
         for entry in &mut entries {
             entry.kind = QueueKind::Context;
         }

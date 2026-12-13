@@ -290,6 +290,9 @@ pub struct Tagged {
     /// The year the tags date the track by, 0 when they give none. Not an `Option`, so a row an
     /// older build stored without a year is read again and picks up a full date it missed.
     pub year: i32,
+    /// The full release date (`YYYY`, `YYYY-MM`, or `YYYY-MM-DD`) when the tags carry one.
+    /// Required so existing index rows are re-read once to pick up full dates.
+    pub release_date: String,
     /// The release type the tags name, `None` when they name neither a type nor a compilation.
     pub release: Option<ReleaseType>,
     /// The record label the tags name, empty when they name none.
@@ -656,13 +659,18 @@ pub fn track_from_file(
             .unwrap_or_else(|| album_folder(path).to_string_lossy().into_owned());
         album_id(&owner, &album_name)
     });
-    let year = tag
-        .and_then(|tag| tag.date())
+    let date = tag.and_then(|tag| tag.date()).filter(|date| date.year > 0);
+    let year = date
         .map(|date| date.year as i32)
-        .filter(|year| *year > 0)
         .or_else(|| fallback.as_ref().and_then(|fb| fb.year))
         .or_else(|| lenient.as_ref().and_then(|l| l.year))
         .unwrap_or(0);
+    let release_date = date
+        .map(format_timestamp)
+        .unwrap_or_else(|| match year > 0 {
+            true => year.to_string(),
+            false => String::new(),
+        });
 
     let release = match tag {
         Some(tag) => release_type(
@@ -719,9 +727,18 @@ pub fn track_from_file(
         album_artist,
         album_artists,
         year,
+        release_date,
         release,
         label,
     })
+}
+
+fn format_timestamp(date: lofty::tag::items::Timestamp) -> String {
+    match (date.month, date.day) {
+        (Some(month), Some(day)) => format!("{:04}-{month:02}-{day:02}", date.year),
+        (Some(month), None) => format!("{:04}-{month:02}", date.year),
+        (None, _) => format!("{:04}", date.year),
+    }
 }
 
 /// Builds the album `tracks` were grouped under. `id` is the one the tracks carry, since it is
@@ -733,6 +750,7 @@ pub fn album_from_tracks(
     artist_refs: &[ArtistRef],
     tracks: &[Track],
     year: i32,
+    release_date: String,
     release: ReleaseType,
     label: String,
 ) -> Album {
@@ -754,10 +772,7 @@ pub fn album_from_tracks(
         release_type: release,
         year,
         track_count: tracks.len() as u32,
-        release_date: match year > 0 {
-            true => year.to_string(),
-            false => String::new(),
-        },
+        release_date,
         label,
         copyrights: Vec::new(),
         added_at: tracks.iter().filter_map(|track| track.added_at).max(),
@@ -1117,6 +1132,7 @@ mod tests {
             "album_artist": "New Order",
             "album_artists": [],
             "year": 0,
+            "release_date": "",
             "release": null,
             "label": "",
         });
@@ -1332,6 +1348,7 @@ mod tests {
             &[artist_ref("Artist")],
             &[older, newer],
             2026,
+            "2026".to_owned(),
             ReleaseType::Album,
             String::new(),
         );

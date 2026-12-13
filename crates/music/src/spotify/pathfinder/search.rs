@@ -327,6 +327,7 @@ fn playlist(hit: PlaylistHit, username: &str) -> Option<Playlist> {
             .items
             .first()
             .and_then(|artwork| cover(&artwork.sources, false)),
+        cover_origin: crate::CoverOrigin::Unknown,
         track_count: 0,
         modified_at: None,
         read_only: false,

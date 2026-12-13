@@ -186,7 +186,7 @@ impl ReleasesView {
 
     /// Placeholder cards for a feed that has nothing to show yet.
     fn pending(&self, window: &Window) -> AnyElement {
-        let grid = CardGrid::layout(self.width, window);
+        let grid = CardGrid::layout(self.width, window, cx);
         div()
             .flex()
             .flex_col()
@@ -211,7 +211,7 @@ impl ReleasesView {
         window: &Window,
         cx: &App,
     ) -> AnyElement {
-        let grid = CardGrid::layout(self.width, window);
+        let grid = CardGrid::layout(self.width, window, cx);
         let columns = grid.columns.max(1);
         let card = grid.card;
         let tile = Card::tile_height(card, window, cx);

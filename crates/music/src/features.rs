@@ -226,7 +226,10 @@ pub trait EditableLibrary: Send + Sync {
 #[async_trait]
 pub trait TagEditing: Send + Sync {
     async fn track_tags(&self, track_id: &str) -> Result<TrackTags>;
-    async fn set_track_tags(&self, track_id: &str, tags: TrackTags) -> Result<()>;
+    /// Writes `tags` into the track's file. With `keep_dates` every file the edit rewrites keeps
+    /// the modification time it had, so a library sorted by date added holds its order.
+    async fn set_track_tags(&self, track_id: &str, tags: TrackTags, keep_dates: bool)
+    -> Result<()>;
 }
 
 /// The provider's tracks are files the listener can delete from disk.
@@ -345,4 +348,9 @@ impl Feature for Qualities {}
 impl Feature for DownloadGap {}
 impl Feature for SongArrival {}
 impl Feature for PlaylistArrival {}
+/// Artists can carry a biography, so artist and song pages show an About the artist card. A
+/// provider without it, such as a folder of local files, has nothing to put on that card.
+pub struct ArtistBios;
+
 impl Feature for PublicService {}
+impl Feature for ArtistBios {}

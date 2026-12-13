@@ -5,6 +5,8 @@ use music::features::FileDeletion;
 use state::{Io, Outcome, Shelf, Sonora, Toasts, equalizer_profile_label};
 use ui::{Button, Dismiss, FORM_CONTEXT, Modal, Submit};
 
+use crate::shared::overlay::Overlay;
+
 /// An action that cannot be taken back, which is why it asks first. A removal that its toast
 /// can undo runs straight away and never comes through here.
 #[derive(Clone)]
@@ -181,6 +183,12 @@ impl Confirm {
         }
         (pending.apply)(cx);
         cx.notify();
+    }
+}
+
+impl Overlay for Confirm {
+    fn open(&self, _: &Window, _: &App) -> bool {
+        self.pending.is_some()
     }
 }
 

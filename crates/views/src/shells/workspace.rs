@@ -22,8 +22,8 @@ use crate::shells::Shell;
 
 /// How close in pixels a sliding sidebar has to come to its width to count as landed.
 const SLIDE_REST: f32 = 0.5;
-/// The spring a sidebar slides out and back on: quick and without overshoot.
-const SLIDE: SpringConfig = ui::spring(0.2, 0.);
+/// How long a sidebar takes to slide out and back at the default animation speed.
+const SLIDE: std::time::Duration = std::time::Duration::from_millis(200);
 /// How close the island's shift between the sheet's centre and the window's has to come to its
 /// end to count as landed.
 const SHIFT_REST: f32 = 0.002;
@@ -82,7 +82,9 @@ impl Slide {
             spring.jump(target);
         }
         self.slides = slides;
-        px(spring.follow(target, SLIDE, SLIDE_REST, window, cx).max(0.))
+        px(spring
+            .follow(target, slide(), SLIDE_REST, window, cx)
+            .max(0.))
     }
 }
 
@@ -228,10 +230,19 @@ impl Render for Workspace {
             .update(cx, |sidebar, cx| sidebar.linger(left > Pixels::ZERO, cx));
         self.sidebar_right
             .update(cx, |sidebar, cx| sidebar.linger(right > Pixels::ZERO, cx));
-        Chrome::publish(left, right, reserved, cx);
+        Chrome::publish((left, left_target), (right, right_target), reserved, cx);
         let covered = self.sidebar_right.read(cx).covers_content(window);
         let overlay = self.sidebar.read(cx).overlays();
         let bar_height = PlayerBar::height(window, cx);
+        // Under a translucent bar the row, the sheet and the sidebars reach the window's bottom
+        // corners, so each rounds the corner it meets.
+        let foot = crate::chrome::foot_radius(window, cx);
+        let at_edge = |shown: Pixels| match shown == Pixels::ZERO {
+            true => foot,
+            false => Pixels::ZERO,
+        };
+        let sheet_left = at_edge(left + overlay_width);
+        let sheet_right = at_edge(right);
         let floating = PlayerBar::floating(window, cx);
         // A floating island has no bar to stop the page at, so it runs under it too.
         let underlap = self.settings.read(cx).player_bar_translucent() || floating;
@@ -282,17 +293,21 @@ impl Render for Workspace {
                 true,
             ),
         };
+        // The right one is cached out at rest too, laid out as its panel lays itself out, so
+        // the page scrolling beside it or the lyrics sheet redrawing inside it leaves the rest of
+        // it be. Its render reads the player bar's overlap, whose change refreshes the window.
         let sidebar_right = match right == Pixels::ZERO && right_target == Pixels::ZERO {
             true => self.sidebar_right.clone().into_any_element(),
             false => slid(
-                match right < right_breadth {
-                    true => self
-                        .sidebar_right
-                        .clone()
-                        .cached(StyleRefinement::default().w(right_breadth).h_full())
-                        .into_any_element(),
-                    false => self.sidebar_right.clone().into_any_element(),
-                },
+                self.sidebar_right
+                    .clone()
+                    .cached(
+                        StyleRefinement::default()
+                            .flex_none()
+                            .w(right_breadth)
+                            .h_full(),
+                    )
+                    .into_any_element(),
                 right,
                 right_breadth,
                 false,
@@ -320,7 +335,7 @@ impl Render for Workspace {
             let shift = self
                 .island_shift
                 .get_or_insert_with(|| Sprung::at(target))
-                .follow(target, SLIDE, SHIFT_REST, window, cx);
+                .follow(target, slide(), SHIFT_REST, window, cx);
             PlayerBar::island_span(sheet, width, shift, window, cx)
         });
         // While the island stands on the sheet clear of the sidebars, their floating buttons
@@ -357,15 +372,22 @@ impl Render for Workspace {
         // the width published above after this frame, and would be laid out again at the new
         // size with the widths it worked out for an earlier one.
         let sliding = left != left_target || right != right_target;
+        // A cached page without a header draws alone as it scrolls or changes, while the
+        // workspace around it replays. Nothing here reads the page's state, apart from the
+        // header's measured height, which the header tells the page of, so a page under a header
+        // still dirties the workspace.
         let content = match (dissolving && hidden > 0.) || !self.cached || sliding {
             true => self.content.clone().into_any_element(),
             false => self
                 .content
                 .clone()
                 .cached(StyleRefinement::default().size_full())
+                .when(self.header.is_none(), |this| this.island())
                 .into_any_element(),
         };
 
+        // The full height matters only where the root lays the workspace out cached, on its own,
+        // and leaves it no flex line to grow in.
         div()
             .id("workspace")
             .role(Role::Main)
@@ -373,6 +395,7 @@ impl Render for Workspace {
             .flex()
             .flex_col()
             .w_full()
+            .h_full()
             .flex_1()
             .min_h_0()
             .key_context(super::shell_context(WORKSPACE_CONTEXT))
@@ -451,6 +474,7 @@ impl Render for Workspace {
                     .flex_1()
                     .min_h_0()
                     .when(!theme.transparent, |this| this.bg(theme.sidebar))
+                    .rounded_b(foot)
                     // The right sidebar comes after the sheet, so a blur on the page would find
                     // nothing painted beside its right edge yet and let the desktop through
                     // there. Its fill is laid first instead.
@@ -462,6 +486,7 @@ impl Render for Workspace {
                                 .bottom_0()
                                 .right_0()
                                 .w(right)
+                                .rounded_br(foot)
                                 .bg(theme.sidebar),
                         )
                     })
@@ -477,6 +502,8 @@ impl Render for Workspace {
                             .ml(overlay_width)
                             // The page lies on the chrome as a sheet.
                             .when(!theme.transparent, |this| this.bg(theme.background))
+                            .rounded_bl(sheet_left)
+                            .rounded_br(sheet_right)
                             .when(overlay, |this| this.overflow_hidden())
                             .when(covered, |this| this.hidden())
                             // A two-finger swipe across the page steps through its history,
@@ -547,10 +574,13 @@ impl Render for Workspace {
                         (None, true) => bar.absolute().left_0().right_0().bottom_0(),
                         (None, false) => bar,
                     })
+                    // The bar draws alone as its clocks tick. The workspace reads nothing of its
+                    // state but whether the pointer holds the island, which the bar announces.
                     .child(
                         self.player_bar
                             .clone()
-                            .cached(StyleRefinement::default().w_full().h(bar_height)),
+                            .cached(StyleRefinement::default().w_full().h(bar_height))
+                            .island(),
                     ),
             )
             // Deferred so the cards sit above the sidebars' resize grips. The root draws the
@@ -653,4 +683,10 @@ fn island_fade(bar: Pixels, window: &Window, cx: &App) -> Div {
                 .h(bar)
                 .block_mouse_except_scroll(),
         )
+}
+
+/// The spring a sidebar slides out and back on, and the island moves beside it on: quick,
+/// without overshoot and stretched by the listener's animation speed.
+fn slide() -> SpringConfig {
+    ui::spring(ui::paced(SLIDE).as_secs_f32(), 0.)
 }

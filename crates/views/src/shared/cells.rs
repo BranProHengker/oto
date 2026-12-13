@@ -12,13 +12,14 @@ use gpui::{
 use i18n::t;
 use music::{ArtistRef, Contributor};
 use router::{Destination, Link as _, navigate};
-use state::Playback;
+use state::{Peek, Playback, Spot};
 use ui::{
     ActiveTheme as _, Artwork, Avatar, Badge, Cell, ClippedText, InlineLink, InlineLinks,
     ROW_GROUP, Tails as _, Theme, clock, tabular,
 };
 
 use crate::chrome::Chrome;
+use crate::shared::ahead::{LinkAhead as _, rest};
 use crate::shared::hero::release_date_label;
 
 const PLAY: &str = "icons/play.svg";
@@ -265,7 +266,7 @@ pub(crate) fn link<F>(
         .role(Role::Link)
         .aria_label(value.clone())
         .hover(|style| style.underline())
-        .link(to)
+        .link_ahead(to)
         .child(ClippedText::new("text", value).quiet(cell.tipped))
         .into_any_element()
 }
@@ -285,6 +286,7 @@ pub(crate) fn artist_links(
         color,
     )
     .on_click(|id, cx| navigate(Destination::Artist(id), cx))
+    .on_rest(|id, resting, cx| rest(Peek::Artist(id.to_string()), Spot::Link, resting, cx))
 }
 
 pub(crate) fn artists<F>(

@@ -17,6 +17,7 @@ use ui::{
 
 use crate::screens::search::hit_card;
 use crate::shared::cards::track_status;
+use crate::shared::overlay::Overlay;
 use crate::shared::station_menu::tune_all;
 use crate::shared::tracks::{PlaybackStatus, playback_status};
 use crate::shared::trouble;
@@ -530,6 +531,12 @@ impl Powerbar {
                     t!("powerbar-queue"),
                 ))
             })
+    }
+}
+
+impl Overlay for Powerbar {
+    fn open(&self, _: &Window, _: &App) -> bool {
+        self.open || !self.shown.resting()
     }
 }
 

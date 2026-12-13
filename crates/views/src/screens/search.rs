@@ -16,7 +16,8 @@ use ui::Input;
 use crate::chrome::{Chrome, Sides};
 use crate::shared::menus::{ItemMenu, album_menu, artist_menu, playlist_menu};
 use state::{
-    AlbumHit, ArtistHit, Genres, Hit, Kind, Listed, Network, Playback, PlaylistHit, Search, Sonora,
+    AlbumHit, ArtistHit, Genres, Hit, Kind, Listed, Network, Peek, Playback, PlaylistHit, Search,
+    Sonora, Spot,
 };
 use ui::ActiveTheme as _;
 use ui::{
@@ -26,6 +27,7 @@ use ui::{
     tabular, vacant,
 };
 
+use crate::shared::ahead::{CardAhead as _, rest};
 use crate::shared::cards;
 use crate::shared::cells;
 use crate::shared::pins::Pinned as _;
@@ -878,6 +880,7 @@ impl SearchView {
 
         hit_card(hit, place, compact, current, cx.theme())
             .when(opens(hit), |card| card.press(pressed(hit, me)))
+            .when_some(hit.peek(), |card, peek| card.reads_ahead(peek))
             .when_some(self.transport(hit, me, cx), |card, (playing, play)| {
                 card.play(playing, play)
             })
@@ -1012,6 +1015,7 @@ impl SearchView {
             })
             .when_some(hit.pin(), Pinnable::pin)
             .when(opens(hit), |card| card.press(pressed(hit, &me)))
+            .when_some(hit.peek(), |card, peek| card.reads_ahead(peek))
             .when_some(HitMenu::of(hit, cx), |card, target| {
                 card.on_mouse_down(MouseButton::Right, menu(target, &me))
             })
@@ -1609,7 +1613,8 @@ fn subtitle(hit: &Hit, place: usize, compact: bool, theme: &Theme) -> AnyElement
                 muted,
             )
             .truncate()
-            .on_click(|id, cx| navigate(Destination::Album(id), cx)),
+            .on_click(|id, cx| navigate(Destination::Album(id), cx))
+            .on_rest(|id, resting, cx| rest(Peek::Album(id.to_string()), Spot::Link, resting, cx)),
         ),
         _ => None,
     };

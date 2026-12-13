@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Axis, Div, ElementId, Entity, Interactivity, MouseButton, MouseMoveEvent,
@@ -47,6 +49,8 @@ pub struct Scroller {
     reflowed: bool,
     /// The child held where it stands on screen in place of what is at the top.
     keep: Option<usize>,
+    /// The key each direct child anchors its hold by, when it is not the child's position.
+    keys: Option<Vec<usize>>,
 }
 
 impl Scroller {
@@ -70,6 +74,7 @@ impl Scroller {
             hold: None,
             reflowed: false,
             keep: None,
+            keys: None,
         }
     }
 
@@ -98,6 +103,15 @@ impl Scroller {
     /// top, when a held region reflows. Lyrics keep the line being sung in view this way.
     pub fn keep(mut self, place: Option<usize>) -> Self {
         self.keep = place;
+        self
+    }
+
+    /// Anchors each direct child of a held region by the key at its position rather than by the
+    /// position itself, for content that stands one child for several items, such as a spacer
+    /// for a run of rows off screen. `keep` then names a key. Keys stay the same across frames
+    /// and differ between children.
+    pub fn keys(mut self, keys: Vec<usize>) -> Self {
+        self.keys = Some(keys);
         self
     }
 
@@ -218,13 +232,18 @@ impl RenderOnce for Scroller {
             hold,
             reflowed,
             keep,
+            keys,
         } = self;
         let hold = hold.filter(|_| owns_scroll);
+        let key = |place: usize| match &keys {
+            Some(keys) => keys.get(place).copied().unwrap_or(place),
+            None => place,
+        };
         let children: Vec<AnyElement> = match hold {
             Some(_) => children
                 .into_iter()
                 .enumerate()
-                .map(|(place, child)| held(child_key(place), child).into_any_element())
+                .map(|(place, child)| held(child_key(key(place)), child).into_any_element())
                 .collect(),
             None => children,
         };
@@ -237,6 +256,12 @@ impl RenderOnce for Scroller {
             }
         });
         let scroll = bar.read(cx).scroll().clone();
+        let offset = scroll.offset().y;
+        let last = window.use_keyed_state((id.clone(), "coarsen-scrolled"), cx, |_, _| offset);
+        if *last.read(cx) != offset {
+            last.update(cx, |last, _| *last = offset);
+            window.coarsen_backdrops(Duration::from_millis(120), cx);
+        }
         // The offset runs negative as the content moves up, so it sits between minus the furthest
         // it can go and zero. Half a pixel of slack keeps a rounded offset from fading an end.
         let (above, below, scrolled, remaining) = {

@@ -143,6 +143,7 @@ fn session(client: AppleClient, profile: crate::UserProfile) -> ProviderSession 
         // library comes newest first because its listing asks Apple to sort that way, and your
         // own playlists come oldest first.
         features: Features::default()
+            .fact(crate::features::ArtistBios)
             .with::<dyn Radio>(api.clone())
             .with::<dyn NewReleases>(api.clone())
             .with::<dyn Pins>(api.clone())

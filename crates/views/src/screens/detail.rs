@@ -90,6 +90,23 @@ impl Tracks for DetailTracks {
             .get::<PlaylistArrival>()
             .map(|arrival| arrival.0)
     }
+
+    /// A provider that lists playlists in the order songs were added dates none of their rows,
+    /// so the loading page keeps no room for a Date added column it would drop on arrival.
+    fn dates_rows(&self, cx: &App) -> bool {
+        let detail = self.0.read(cx);
+        if detail.kind() != Some(Collection::Playlist) {
+            return true;
+        }
+        let Some(id) = detail.id() else {
+            return true;
+        };
+        !Sonora::global(cx)
+            .session
+            .read(cx)
+            .features_of(Shelf::of(id))
+            .has::<PlaylistArrival>()
+    }
 }
 
 pub(crate) struct DetailView {
@@ -197,8 +214,14 @@ impl DetailView {
 
         let library = Sonora::global(cx).library.clone();
         cx.observe(&library, move |this, _, cx| {
+            // A favorites filter has to read the rows again to drop a song just unfavorited.
             if show_liked {
-                this.table.update(cx, |table, cx| table.refresh(cx));
+                this.table.update(cx, |table, cx| {
+                    match table.delegate().source().favorites_only() {
+                        true => table.rebuild(cx),
+                        false => table.refresh(cx),
+                    }
+                });
             }
             cx.notify();
         })
@@ -710,7 +733,7 @@ impl DetailView {
         notify: &Rc<dyn Fn(&mut App)>,
         cx: &mut App,
     ) -> Vec<AnyElement> {
-        let grid = CardGrid::layout(self.width - cx.theme().metrics.inset * 2., window);
+        let grid = CardGrid::layout(self.width - cx.theme().metrics.inset * 2., window, cx);
         let card = grid.card;
         let columns = grid.columns.max(1);
         let detail = self.detail.read(cx);

@@ -513,11 +513,12 @@ const DEFAULT_STARTUP: &str = "home";
 pub const SYSTEM_FONT: &str = "auto";
 /// Every lyrics source Sonora knows by the name its provider reports, in the order a fresh
 /// install prefers them.
-pub const LYRICS_SOURCES: [&str; 11] = [
+pub const LYRICS_SOURCES: [&str; 12] = [
     LOCAL,
     "Subsonic",
     "Jellyfin",
     "Plex",
+    music::lyrics::UNISON,
     "Spotify",
     "YouTube Music",
     "Apple Music",
@@ -964,7 +965,7 @@ impl Default for Values {
             lyrics_enabled: true,
             lyrics_provider_priority: lyrics_priority(&[]),
             // Kugou and NetEase, the last two, start switched off.
-            lyrics_providers: LYRICS_SOURCES[..9]
+            lyrics_providers: LYRICS_SOURCES[..10]
                 .iter()
                 .map(|name| name.to_string())
                 .collect(),
@@ -1060,6 +1061,8 @@ struct StateValues {
     theme_variants: HashMap<String, String>,
     /// The search results the listener chose, newest first, without repeats.
     picks: Vec<Picked>,
+    /// Whether the tag editor puts back the dates of the files it rewrites.
+    keep_tag_dates: bool,
 }
 
 impl Default for StateValues {
@@ -1092,6 +1095,7 @@ impl Default for StateValues {
             system_theme: ThemeKind::Dark.id().to_owned(),
             theme_variants: HashMap::new(),
             picks: Vec::new(),
+            keep_tag_dates: false,
         }
     }
 }
@@ -2883,6 +2887,16 @@ impl AppSettings {
         self.schedule_save(cx);
     }
 
+    /// Whether a tag edit leaves the modification time of the files it rewrites as it was.
+    pub fn keep_tag_dates(&self) -> bool {
+        self.state.keep_tag_dates
+    }
+
+    pub fn set_keep_tag_dates(&mut self, keep: bool, cx: &mut Context<Self>) {
+        self.state.keep_tag_dates = keep;
+        self.schedule_state_save(cx);
+    }
+
     pub fn set_startup(&mut self, screen: impl Into<String>, cx: &mut Context<Self>) {
         let screen = screen.into();
         if self.values.startup == screen {
@@ -4024,7 +4038,7 @@ mod tests {
     fn lyrics_priority_ignores_unknown_and_duplicate_sources_and_appends_missing_ones() {
         let order = lyrics_priority(&["LrcLib".into(), "unknown".into(), "LrcLib".into()]);
         assert_eq!(order[0], "LrcLib");
-        assert_eq!(order.len(), 10);
+        assert_eq!(order.len(), LYRICS_SOURCES.len());
         assert!(!order.iter().any(|name| name == "unknown"));
         assert_eq!(order.iter().filter(|name| *name == "LrcLib").count(), 1);
     }

@@ -129,6 +129,7 @@ impl SubsonicProvider {
 /// the server, so the sign-in asks it first and passes the answers in.
 fn features(client: &Arc<SubsonicClient>, covers: bool, smart: bool, shares: bool) -> Features {
     Features::default()
+        .fact(crate::features::ArtistBios)
         .with::<dyn Radio>(client.clone())
         .with::<dyn CollectionRadio>(client.clone())
         .with::<dyn PlaylistOrder>(client.clone())

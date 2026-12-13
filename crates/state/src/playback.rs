@@ -5,6 +5,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context as _, Result};
 use futures::future::BoxFuture;
+use futures::stream::{self, StreamExt as _};
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, SharedString, Task, WeakEntity};
 use music::connect::{self, Command, Repeat};
 use music::features::{AiMarks, CollectionRadio, Radio};
@@ -72,6 +73,8 @@ use crate::{
     SessionState, Sonora, Target, Toast, Toasts,
 };
 
+/// How many dropped songs are read at once.
+const SONG_READS: usize = 8;
 const POSITION_INTERVAL: Duration = Duration::from_millis(500);
 const CLOCK_SETTLE: Duration = Duration::from_secs(1);
 /// How far a position report may be from the clock and still be eased in. A report further off
@@ -1276,7 +1279,7 @@ impl Playback {
             }
         }
         if !track.playable {
-            return self.failed(format!("{} is not available to stream", track.name), cx);
+            return self.unavailable(track, cx);
         }
         if let Some(reason) = self.reason(&id, cx) {
             return Self::unreachable(reason, start, cx);
@@ -1424,7 +1427,7 @@ impl Playback {
             return self.failed(format!("{} has no track id", seed.name), cx);
         };
         if !seed.playable {
-            return self.failed(format!("{} is not available to stream", seed.name), cx);
+            return self.unavailable(seed, cx);
         }
         // a station has no radio of songs like it, so it plays on its own
         if ListenMode::of(Some(seed)).live() {
@@ -1724,19 +1727,17 @@ impl Playback {
         self.place(tracks, origin, QueuePlacement::Gap(gap), cx);
     }
 
-    /// Fetches a pinned collection and inserts it `gap` tracks ahead, or at the end. A pinned
-    /// song goes in on its own, without an origin, and a station never joins songs at all.
-    pub fn enqueue_pin(&mut self, pin: &Pin, gap: Option<usize>, cx: &mut Context<Self>) {
-        if pin.kind == PinKind::Station {
-            return;
-        }
-        let origin = (pin.kind != PinKind::Song).then(|| Origin::from(pin));
-        self.enqueue_from(
-            &pin.id,
-            origin,
-            QueuePlacement::Gap(gap.unwrap_or(usize::MAX)),
-            cx,
-        );
+    /// Fetches dropped pins and inserts them `gap` tracks ahead, or at the end. Songs go in
+    /// without an origin, in the order given, and a pinned collection goes in alone. A station
+    /// never joins songs, and neither does a mix of songs and anything else.
+    pub fn enqueue_pins(&mut self, pins: &[Pin], gap: Option<usize>, cx: &mut Context<Self>) {
+        let songs = pins.iter().all(|pin| pin.kind == PinKind::Song);
+        let wanted = match pins {
+            _ if songs => Wanted::Songs(pins.iter().map(|pin| pin.id.to_string()).collect()),
+            [pin] if pin.kind != PinKind::Station => Wanted::Collection(Origin::from(pin)),
+            _ => return,
+        };
+        self.enqueue_from(wanted, QueuePlacement::Gap(gap.unwrap_or(usize::MAX)), cx);
     }
 
     /// Fetches any collection through the same queue placement path.
@@ -1746,8 +1747,7 @@ impl Playback {
         placement: QueuePlacement,
         cx: &mut Context<Self>,
     ) {
-        let id = origin.id.clone();
-        self.enqueue_from(&id, Some(origin), placement, cx);
+        self.enqueue_from(Wanted::Collection(origin), placement, cx);
     }
 
     fn client_for(&self, id: &str, cx: &Context<Self>) -> Option<Arc<dyn MusicApi>> {
@@ -1777,39 +1777,47 @@ impl Playback {
     /// toast once they land or the fetch fails. One fetch runs at a time, and a second request
     /// while one runs is dropped before it shows anything. The tracks keep `origin` as the
     /// collection they were queued from.
-    fn enqueue_from(
-        &mut self,
-        id: &str,
-        origin: Option<Origin>,
-        placement: QueuePlacement,
-        cx: &mut Context<Self>,
-    ) {
+    fn enqueue_from(&mut self, wanted: Wanted, placement: QueuePlacement, cx: &mut Context<Self>) {
         if self.enqueue.is_some() {
             return;
         }
-        let Some(client) = self.client_for(id, cx) else {
-            return;
+        let origin = match &wanted {
+            Wanted::Collection(origin) => Some(origin.clone()),
+            Wanted::Songs(_) => None,
         };
         let source = match origin.as_ref().map(|origin| origin.whence) {
             Some(Whence::Album) => "album",
             Some(Whence::Playlist) => "playlist",
             Some(Whence::Artist) => "artist",
-            _ => "track",
+            _ => "tracks",
         };
-        let id = id.to_owned();
-        let from = origin.clone();
-        let features = self.features(&id, cx);
-        let skip_ai = self.skips_ai(cx);
-        self.enqueue = Some(Io::global(cx).load(
-            async move {
-                match from {
-                    Some(origin) => origin
+        let load: BoxFuture<'static, Result<Vec<Track>>> = match wanted {
+            Wanted::Collection(origin) => {
+                let Some(client) = self.client_for(&origin.id, cx) else {
+                    return;
+                };
+                let features = self.features(&origin.id, cx);
+                let skip_ai = self.skips_ai(cx);
+                Box::pin(async move {
+                    origin
                         .load(&*client, &features, skip_ai)
                         .await
-                        .map(|(tracks, _)| tracks),
-                    None => client.track(&id).await.map(|track| vec![track]),
+                        .map(|(tracks, _)| tracks)
+                })
+            }
+            Wanted::Songs(ids) => {
+                let songs: Vec<_> = ids
+                    .into_iter()
+                    .filter_map(|id| Some((self.client_for(&id, cx)?, id)))
+                    .collect();
+                if songs.is_empty() {
+                    return;
                 }
-            },
+                Box::pin(read_songs(songs))
+            }
+        };
+        self.enqueue = Some(Io::global(cx).load(
+            load,
             move |this, loaded, cx| {
                 this.enqueue = None;
                 match loaded {
@@ -2054,11 +2062,17 @@ impl Playback {
             .update(cx, |queue, cx| queue.start(tracks, index, origin, cx))
         else {
             if !self.has_active_playback() {
-                let problem = match name {
+                let problem = match &name {
                     Some(name) => format!("{name} is not available to stream"),
                     None => "no tracks are available to stream".to_owned(),
                 };
                 self.failed(problem, cx);
+                match name {
+                    Some(name) => {
+                        Toasts::about(Outcome::Failed, "toast-track-unavailable", name, cx)
+                    }
+                    None => Toasts::show(Outcome::Failed, "toast-nothing-available", cx),
+                }
             }
             return false;
         };
@@ -4258,6 +4272,19 @@ impl Playback {
         cx.notify();
     }
 
+    /// Fails on a track its provider will not stream, such as an upload blocked in this region,
+    /// and says so in a toast that links to its song page.
+    fn unavailable(&mut self, track: &Track, cx: &mut Context<Self>) {
+        self.failed(format!("{} is not available to stream", track.name), cx);
+        Toasts::linked(
+            Outcome::Failed,
+            "toast-track-unavailable",
+            track.name.clone(),
+            song_target(track),
+            cx,
+        );
+    }
+
     /// Asks for the current track again after the provider turned it down for now. The wait
     /// doubles with each refusal in a row and only the first one toasts. Past `THROTTLE_LIMIT`,
     /// or once the user has paused, the track is held until play.
@@ -4552,6 +4579,37 @@ fn seek_target(at: Duration, total: Duration, forward: bool) -> Duration {
     match forward {
         true => at.saturating_add(SEEK_STEP).min(total),
         false => at.saturating_sub(SEEK_STEP),
+    }
+}
+
+/// What a queue fetch reads: a whole collection, or songs by their ids in the order they go in.
+enum Wanted {
+    Collection(Origin),
+    Songs(Vec<String>),
+}
+
+/// Reads songs, each through the client of its own shelf, a few at a time and in their order. A
+/// song that cannot be read is left out, and the read fails only when none could be.
+async fn read_songs(songs: Vec<(Arc<dyn MusicApi>, String)>) -> Result<Vec<Track>> {
+    let reads: Vec<_> = songs
+        .into_iter()
+        .map(|(client, id)| async move { client.track(&id).await })
+        .collect();
+    let read: Vec<Result<Track>> = stream::iter(reads).buffered(SONG_READS).collect().await;
+    let mut tracks = Vec::new();
+    let mut failure = None;
+    for song in read {
+        match song {
+            Ok(track) => tracks.push(track),
+            Err(error) => {
+                log::warn!("playback: cannot read a dropped song: {error:#}");
+                failure = Some(error);
+            }
+        }
+    }
+    match (tracks.is_empty(), failure) {
+        (true, Some(error)) => Err(error),
+        _ => Ok(tracks),
     }
 }
 

@@ -1,3 +1,4 @@
+mod ahead;
 mod ai_filter;
 mod artist;
 mod autostart;
@@ -26,6 +27,7 @@ mod outputs;
 mod overload;
 mod pins;
 mod playback;
+mod playlist_pages;
 mod portraits;
 mod potoken;
 mod profile;
@@ -54,6 +56,7 @@ mod vault;
 mod wake;
 mod window_shape;
 
+pub use ahead::{Ahead, Peek, Spot};
 pub use ai_filter::AiFilter;
 pub use artist::{ArtistDetail, ArtistDetailEvent};
 pub use autostart::Autostart;
@@ -282,6 +285,8 @@ pub(crate) fn settled<T>(result: Result<T>, cx: &mut gpui::App) -> std::result::
 
 pub struct Sonora {
     pub session: Entity<Session>,
+    /// Reads the page of the link the pointer rests on before it is pressed.
+    pub ahead: Entity<Ahead>,
     pub control: Entity<Control>,
     pub cover: Entity<Cover>,
     pub devices: Entity<Devices>,
@@ -515,6 +520,7 @@ pub fn init(
     })
     .detach();
     let links = cx.new(|cx| Links::new(session.clone(), devices.clone(), settings.clone(), cx));
+    let ahead = cx.new(|cx| Ahead::new(session.clone(), library.clone(), cx));
     let control = cx.new(|cx| Control::new(session.clone(), playback.clone(), library.clone(), cx));
     discord::attach(
         playback.clone(),
@@ -527,6 +533,7 @@ pub fn init(
     );
 
     cx.set_global(Sonora {
+        ahead,
         sponsorblock,
         ai_filter,
         session,

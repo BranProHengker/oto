@@ -70,12 +70,12 @@ pub use lyrics::{
 };
 pub use models::{
     Album, AlbumCatalogue, AlbumDetail, Arrival, Artist, ArtistCatalogue, ArtistProfile, ArtistRef,
-    Contributor, CoverSize, Credit, CreditSection, Found, Genre, GenreDetail, GenreItem,
-    GenreSection, HomeFeed, ImportedPlaylist, Lyrics, LyricsHit, LyricsLane, LyricsLine,
-    LyricsQuery, LyricsWord, Meta, PinOutcome, PinTarget, PinTargetKind, Playlist, PlaylistDetail,
-    RadioStation, ReleaseType, RomanizedText, SavedArtist, ScanDepth, ScanReport, StationDraft,
-    Track, TrackKey, TrackMeta, TrackTags, UpcomingRelease, UserDetail, UserProfile, Voice,
-    WritingSystem, share_text,
+    Contributor, CoverOrigin, CoverSize, Credit, CreditSection, Found, Genre, GenreDetail,
+    GenreItem, GenreSection, HomeFeed, ImportedPlaylist, Lyrics, LyricsAttribution, LyricsHit,
+    LyricsLane, LyricsLine, LyricsQuery, LyricsSubmitter, LyricsWord, Meta, PinOutcome, PinTarget,
+    PinTargetKind, Playlist, PlaylistDetail, RadioStation, ReleaseType, RomanizedText, SavedArtist,
+    ScanDepth, ScanReport, StationDraft, Track, TrackKey, TrackMeta, TrackTags, UpcomingRelease,
+    UserDetail, UserProfile, Voice, WritingSystem, share_text,
 };
 pub use output::{Server as SoundServer, missing_bridge};
 pub use redact::redact;
@@ -254,6 +254,13 @@ pub trait MusicApi: Send + Sync {
     }
 
     fn share_url(&self, kind: MediaKind, id: &str) -> Option<String>;
+
+    /// Whether a page of `kind` is cheap enough to read while the pointer only rests on a link
+    /// to it. A provider whose page fans out into a request per row, or whose service bans
+    /// a whole network for a burst, turns the kinds it cannot afford down.
+    fn reads_ahead(&self, _kind: MediaKind) -> bool {
+        true
+    }
 
     async fn profile(&self) -> Result<UserProfile>;
 

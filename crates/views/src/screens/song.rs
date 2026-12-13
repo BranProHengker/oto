@@ -5,15 +5,17 @@ use gpui::{
     WeakEntity, Window, div, px,
 };
 use i18n::t;
+use music::features::ArtistBios;
 use music::{Credit, CreditSection, Track};
 use router::{Destination, Link as _};
-use state::{Playback, SongDetail, Sonora};
+use state::{Peek, Playback, Shelf, SongDetail, Sonora, Spot};
 use ui::{
-    ActiveTheme as _, Avatar, Button, Fact, Glowing as _, InfoCard, Initials, Popup, Scrollbar,
-    Scroller, Skeleton, Tails as _, Text, clock,
+    ActiveTheme as _, Avatar, Button, Fact, Glowing as _, InfoCard, Initials, InlineLink,
+    InlineLinks, Popup, Scrollbar, Scroller, Skeleton, Tails as _, Text, clock,
 };
 
 use crate::shared::about::{AboutArtist, about_modal};
+use crate::shared::ahead::rest;
 use crate::shared::cells;
 use crate::shared::cover_viewer::CoverViewer;
 use crate::shared::hero::{
@@ -149,6 +151,9 @@ impl SongView {
             track.artists.clone(),
             theme.muted_foreground,
         ));
+        if let Some(album) = self.album_link(track, cx) {
+            meta = meta.item(album);
+        }
         if let Some(release) = release {
             meta = meta.text(release);
         }
@@ -163,16 +168,7 @@ impl SongView {
                 vec![track.clone()],
                 self.playback.clone(),
             ))
-            .when_some(track.album_id.clone(), |this, album_id| {
-                this.child(
-                    Button::new("open-album")
-                        .label(t!("song-view-album"))
-                        .outline()
-                        .on_click(move |_, _, cx| {
-                            router::navigate(Destination::Album(album_id.clone().into()), cx);
-                        }),
-                )
-            });
+            .children(Self::reveal_button(track));
 
         let pin = track.pin().map(|pin| pin.cover(cover.clone()));
         let view = self.me.clone();
@@ -207,6 +203,41 @@ impl SongView {
                 .ok();
             })
             .into_any_element()
+    }
+
+    /// The song's album on the hero's meta line, linked to its page when the provider names one.
+    /// `None` for a song on no album.
+    fn album_link(&self, track: &Track, cx: &Context<Self>) -> Option<InlineLinks> {
+        let name = self
+            .detail
+            .read(cx)
+            .album()
+            .map(|detail| detail.album.name.clone())
+            .unwrap_or_else(|| track.album.clone());
+        if name.trim().is_empty() {
+            return None;
+        }
+        let link = InlineLink::new(name.clone(), track.album_id.clone().map(Into::into));
+        Some(
+            InlineLinks::new("song-album", [link], name, cx.theme().muted_foreground)
+                .on_click(|id, cx| router::navigate(Destination::Album(id), cx))
+                .on_rest(|id, resting, cx| {
+                    rest(Peek::Album(id.to_string()), Spot::Link, resting, cx)
+                }),
+        )
+    }
+
+    /// The button that shows a local song's file in the system's file manager. `None` for a song
+    /// that is not a file on disk.
+    fn reveal_button(track: &Track) -> Option<Button> {
+        let path = track.id.as_deref().and_then(music::path_from_track_id)?;
+        Some(
+            Button::new("song-reveal")
+                .outline()
+                .icon("icons/folder-open.svg")
+                .label(t!("song-show-in-folder"))
+                .on_click(move |_, _, cx| cx.reveal_path(&path)),
+        )
     }
 
     fn menu(&self, cx: &mut Context<Self>) -> Option<Popup> {
@@ -431,6 +462,10 @@ impl SongView {
                     .rounded(theme.radius)
                     .link(Destination::Artist(id.into()))
                     .glowed(theme.secondary_hover)
+                    .on_hover({
+                        let peek = Peek::Artist(id.to_owned());
+                        move |resting, _, cx| rest(peek.clone(), Spot::Link, *resting, cx)
+                    })
                     .into_any_element(),
                 None => row.into_any_element(),
             });
@@ -586,8 +621,18 @@ impl SongView {
             .into_any_element()
     }
 
+    /// The About the artist card, left out when the song's provider keeps no biographies.
     fn artist_profile(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let detail = self.detail.read(cx);
+        let shelf = Shelf::of(detail.id()?);
+        if !Sonora::global(cx)
+            .session
+            .read(cx)
+            .features_of(shelf)
+            .has::<ArtistBios>()
+        {
+            return None;
+        }
         let artist = detail.artist()?;
 
         Some(

@@ -1942,6 +1942,7 @@ mod tests {
             album: None,
             duration: None,
             writers: Vec::new(),
+            attribution: None,
         }
     }
 

@@ -839,6 +839,7 @@ pub(super) fn source_name(provider: &str) -> SharedString {
         "Spotify" => "settings-lyrics-provider-spotify",
         "YouTube Music" => "settings-lyrics-provider-youtube",
         "Apple Music" => "settings-lyrics-provider-apple-music",
+        music::lyrics::UNISON => "settings-lyrics-provider-unison",
         "Musixmatch" => "settings-lyrics-provider-musixmatch",
         "LrcLib" => "settings-lyrics-provider-lrclib",
         "Kugou" => "settings-lyrics-provider-kugou",

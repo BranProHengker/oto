@@ -145,7 +145,14 @@ impl Binimum {
             .json()
             .await
             .context("cannot read the apple lyrics catalogue response")?;
-        Ok(found.results)
+        Ok(found
+            .results
+            .into_iter()
+            .filter(|found| {
+                let duration = (found.duration > 0).then(|| Duration::from_secs(found.duration));
+                crate::lyrics::matches(query, &found.track_name, &found.artist_name, duration)
+            })
+            .collect())
     }
 
     async fn sheet(&self, url: &str) -> Result<String> {
@@ -254,6 +261,7 @@ impl LyricsProvider for Binimum {
             album: (!best.album_name.is_empty()).then(|| best.album_name.clone()),
             duration: (best.duration > 0).then(|| Duration::from_secs(best.duration)),
             writers: sheet.writers,
+            attribution: None,
         }])
     }
 }

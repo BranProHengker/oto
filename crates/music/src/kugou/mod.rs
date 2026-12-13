@@ -411,6 +411,7 @@ fn hit(song: &Song, sheet_text: &str, adjust_ms: i64, title: &str) -> Option<Lyr
         album: (!song.album.is_empty()).then(|| song.album.clone()),
         duration: (song.duration > 0).then(|| Duration::from_secs(song.duration)),
         writers: Vec::new(),
+        attribution: None,
     })
 }
 

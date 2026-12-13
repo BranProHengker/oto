@@ -5,7 +5,7 @@ use gpui::{App, Context, Entity, SharedString, Task};
 use music::features::TagEditing;
 use music::{Track, TrackTags};
 
-use crate::{Io, Library, Outcome, Session, Shelf, Target, Toasts, join};
+use crate::{AppSettings, Io, Library, Outcome, Session, Shelf, Target, Toasts, join};
 
 pub enum TagState {
     Loading,
@@ -16,6 +16,7 @@ pub enum TagState {
 pub struct Tags {
     session: Entity<Session>,
     library: Entity<Library>,
+    settings: Entity<AppSettings>,
     io: Io,
     track: Option<Track>,
     state: TagState,
@@ -27,12 +28,14 @@ impl Tags {
     pub fn new(
         session: Entity<Session>,
         library: Entity<Library>,
+        settings: Entity<AppSettings>,
         io: Io,
         _cx: &mut Context<Self>,
     ) -> Self {
         Self {
             session,
             library,
+            settings,
             io,
             track: None,
             state: TagState::Loading,
@@ -109,10 +112,12 @@ impl Tags {
         let name = tags.title.clone();
         let target = Some(Target::Song(SharedString::from(id.clone())));
         let has_local_folder = !self.session.read(cx).local_paths().is_empty();
+        let keep_dates = self.settings.read(cx).keep_tag_dates();
         let library = self.library.clone();
         self.task = Some(cx.spawn(async move |this, cx| {
             let written =
-                join(io.spawn(async move { editor?.set_track_tags(&id, tags).await })).await;
+                join(io.spawn(async move { editor?.set_track_tags(&id, tags, keep_dates).await }))
+                    .await;
 
             this.update(cx, |this, cx| {
                 this.saving = false;

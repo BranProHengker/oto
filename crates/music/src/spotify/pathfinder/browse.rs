@@ -340,6 +340,7 @@ fn item(item: Item) -> Option<GenreItem> {
             blend: false,
             public: true,
             cover: playlist.images.items.first().and_then(image),
+            cover_origin: crate::CoverOrigin::Unknown,
             track_count: 0,
             modified_at: None,
             read_only: false,

@@ -7,15 +7,16 @@ use gpui::prelude::*;
 
 use gpui::accesskit::{Role, Toggled};
 use gpui::{
-    Animation, AnimationExt as _, App, Bounds, Context, Div, DragMoveEvent, Entity, ExternalPaths,
-    FontWeight, MouseDownEvent, MouseUpEvent, Pixels, Point, Render, ScrollHandle, ScrollStrategy,
-    SharedString, Size, SpringConfig, SpringState, Task, UniformListScrollHandle, Window, canvas,
-    div, ease_in_out, px, relative, size, svg, uniform_list,
+    Animation, AnimationExt as _, AnyElement, App, Bounds, Context, Div, DragMoveEvent, Entity,
+    ExternalPaths, FontWeight, MouseDownEvent, MouseUpEvent, Pixels, Point, Render, ScrollHandle,
+    ScrollStrategy, SharedString, Size, SpringConfig, SpringState, Task, UniformListScrollHandle,
+    Window, canvas, div, ease_in_out, px, relative, size, svg, uniform_list,
 };
 use i18n::t;
 use music::features::Radio;
 use music::{
-    CodeLine, CodeOrigin, CodeToken, Contributor, RadioSeed, Shape, TokenRole, Track, Voice,
+    CodeLine, CodeOrigin, CodeToken, Contributor, LyricsAttribution, LyricsHit, RadioSeed, Shape,
+    TokenRole, Track, Voice,
 };
 use router::{Destination, LibraryTab, Link as _};
 use state::{
@@ -203,8 +204,42 @@ enum Dragged<'a> {
 struct Credit {
     source: &'static str,
     writers: Vec<String>,
+    attribution: Option<LyricsAttribution>,
     language: i18n::Language,
-    lines: (SharedString, Option<SharedString>),
+    from: SharedString,
+    link: Option<SharedString>,
+    submitter: Option<(SharedString, SharedString)>,
+    by: Option<SharedString>,
+}
+
+impl Credit {
+    fn new(hit: &LyricsHit, language: i18n::Language) -> Self {
+        let (from, by) = credit_lines(hit.source, &hit.writers);
+        let link = hit
+            .attribution
+            .as_ref()
+            .map(|attribution| SharedString::from(attribution.page.clone()));
+        let submitter = hit
+            .attribution
+            .as_ref()
+            .and_then(|attribution| attribution.submitter.as_ref())
+            .map(|submitter| {
+                (
+                    t!("lyrics-submitter", name = submitter.name.as_str()),
+                    SharedString::from(submitter.page.clone()),
+                )
+            });
+        Self {
+            source: hit.source,
+            writers: hit.writers.clone(),
+            attribution: hit.attribution.clone(),
+            language,
+            from,
+            link,
+            submitter,
+            by,
+        }
+    }
 }
 
 /// What the height of a settled lyrics row depends on besides its own words. A row off screen is
@@ -774,9 +809,9 @@ impl Aside {
         }
     }
 
-    fn enqueue(&mut self, pin: &Pin, gap: Option<usize>, cx: &mut Context<Self>) {
+    fn enqueue(&mut self, pins: &[Pin], gap: Option<usize>, cx: &mut Context<Self>) {
         self.playback
-            .update(cx, |playback, cx| playback.enqueue_pin(pin, gap, cx));
+            .update(cx, |playback, cx| playback.enqueue_pins(pins, gap, cx));
     }
 
     fn enqueue_paths(&mut self, paths: &[PathBuf], gap: Option<usize>, cx: &mut Context<Self>) {
@@ -799,7 +834,7 @@ impl Aside {
                     }
                 }),
                 (Some(_), None) => {}
-                (None, gap) => self.enqueue(&dragged.pin, gap, cx),
+                (None, gap) => self.enqueue(&dragged.pins(), gap, cx),
             },
             Dragged::Paths(paths) => self.enqueue_paths(paths, gap, cx),
         }
@@ -872,6 +907,7 @@ impl Aside {
         let play_uid = uid.clone();
         let press_uid = uid.clone();
         let current = position == QueuePosition::Current;
+        let removable = !remote && !current;
         let title = match position {
             QueuePosition::Past(_) => theme.muted_foreground,
             QueuePosition::Current => theme.primary,
@@ -961,7 +997,7 @@ impl Aside {
                 }
             }))
         })
-        .when(queue_index.is_some(), |card| {
+        .when(removable, |card| {
             card.collapsed_action(
                 Button::new(SharedString::from(format!("remove-queued-track-{key}")))
                     .ghost()
@@ -1488,15 +1524,11 @@ impl Aside {
             let fresh = self.credit.as_ref().is_some_and(|credit| {
                 credit.source == hit.source
                     && credit.writers == hit.writers
+                    && credit.attribution == hit.attribution
                     && credit.language == language
             });
             if !fresh {
-                self.credit = Some(Credit {
-                    source: hit.source,
-                    writers: hit.writers.clone(),
-                    language,
-                    lines: credit_lines(hit.source, &hit.writers),
-                });
+                self.credit = Some(Credit::new(hit, language));
             }
         }
         let following = (self.verse_of.as_deref() != lyrics.following())
@@ -2493,8 +2525,16 @@ impl Aside {
 
         if state == LyricsState::Ready
             && shown
-            && let Some((from, by)) = self.credit.as_ref().map(|credit| credit.lines.clone())
+            && let Some(Credit {
+                from,
+                link,
+                submitter,
+                by,
+                ..
+            }) = &self.credit
         {
+            let (from, link, submitter, by) =
+                (from.clone(), link.clone(), submitter.clone(), by.clone());
             let credit = body.len();
             let along = viewport_along(&scroll, credit, scroll.bounds(), drag.downward);
             let drift = self.dragged(credit, along, drag);
@@ -2513,11 +2553,15 @@ impl Aside {
                     this.open_lyrics_menu(position, cx);
                 }));
 
+            let source_view = match link {
+                Some(url) => credit_link("lyrics-credit-link", from, url),
+                None => ui::spoken("lyrics-credit-source", from),
+            };
             let source_row = div()
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(ui::spoken("lyrics-credit-source", from))
+                .child(source_view)
                 .child(switch_btn);
 
             let note = div()
@@ -2529,6 +2573,9 @@ impl Aside {
                 .text_size(theme.text(Text::Small))
                 .text_color(quiet(&theme))
                 .child(source_row)
+                .children(
+                    submitter.map(|(name, url)| credit_link("lyrics-credit-submitter", name, url)),
+                )
                 .children(by.map(|by| ui::spoken("lyrics-credit-writers", by)));
             body.push(adrift(note, translation, false, window));
         }
@@ -5313,12 +5360,19 @@ fn lyrics_wrap_rows(
             let shaped = window
                 .text_system()
                 .shape_line(whole, font_size, &[run], None);
+            let glyphs = shaped
+                .runs
+                .iter()
+                .flat_map(|run| &run.glyphs)
+                .map(|glyph| (glyph.index, glyph.position.x))
+                .collect::<Vec<_>>();
+            let x = |index: usize| glyph_start(&glyphs, index, shaped.len, shaped.width);
             let mut widths = Vec::with_capacity(parts.len());
             let mut at = 0;
-            let mut left = shaped.x_for_index(0);
+            let mut left = x(0);
             for (text, _) in parts {
                 at += text.len();
-                let right = shaped.x_for_index(at);
+                let right = x(at);
                 widths.push(right - left);
                 left = right;
             }
@@ -5360,6 +5414,35 @@ fn lyrics_wrap_rows(
         widths,
         text,
     })
+}
+
+/// A line of the credit that opens `url` when clicked.
+fn credit_link(id: &'static str, text: SharedString, url: SharedString) -> AnyElement {
+    div()
+        .id(id)
+        .role(Role::Link)
+        .aria_label(text.clone())
+        .self_start()
+        .cursor_pointer()
+        .hover(|style| style.underline())
+        .on_click(move |_, _, cx| cx.open_url(&url))
+        .child(text)
+        .into_any_element()
+}
+
+/// Where the glyph that draws the letter at byte `index` of a left-to-right line starts, given
+/// each glyph's first byte and left edge in order. A letter drawn inside another's glyph, like the
+/// "l" of an "fl" ligature, starts where that glyph does, so the ligature stays one cell. A
+/// cluster drawn as several glyphs that share its first byte starts at the first of them.
+fn glyph_start(glyphs: &[(usize, Pixels)], index: usize, len: usize, width: Pixels) -> Pixels {
+    if index >= len {
+        return width;
+    }
+    let cluster = match glyphs.partition_point(|&(start, _)| start <= index) {
+        0 => return glyphs.first().map_or(px(0.), |&(_, x)| x),
+        after => glyphs[after - 1].0,
+    };
+    glyphs[glyphs.partition_point(|&(start, _)| start < cluster)].1
 }
 
 // a fragment's own slice of the word it belongs to

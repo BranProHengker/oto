@@ -78,6 +78,7 @@ impl SpotifyProvider {
         let marks = Arc::new(ai::Marks::new(client.session().clone()));
         let playback = Arc::new(Factory::new(client.session().clone()));
         let features = Features::default()
+            .fact(crate::features::ArtistBios)
             .with::<dyn Radio>(client.clone())
             .with::<dyn CollectionRadio>(client.clone())
             .with::<dyn NewReleases>(client.clone())
