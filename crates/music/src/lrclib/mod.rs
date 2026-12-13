@@ -137,16 +137,14 @@ impl LyricsProvider for LrcLib {
                 .header("User-Agent", AGENT)
                 .send()
                 .await
+                && response.status().is_success()
+                && let Ok(found) = response.json::<Vec<Found>>().await
             {
-                if response.status().is_success() {
-                    if let Ok(found) = response.json::<Vec<Found>>().await {
-                        hits = found
-                            .into_iter()
-                            .filter(|found| found.is(query))
-                            .filter_map(hit)
-                            .collect();
-                    }
-                }
+                hits = found
+                    .into_iter()
+                    .filter(|found| found.is(query))
+                    .filter_map(hit)
+                    .collect();
             }
         }
         Ok(hits)

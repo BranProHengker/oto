@@ -1017,33 +1017,33 @@ fn parse_voice(
         voice = Voice::Counter;
         matched_tag = Some("v2:".into());
         text = rest.trim_start().to_string();
-    } else if let Some(start) = text.find("{agent:") {
-        if let Some(end) = text[start..].find('}') {
-            let tag = &text[start..start + end + 1];
-            if tag.contains("v2") && !tag.contains("v1") {
-                voice = Voice::Counter;
-            } else if tag.contains("both")
-                || tag.contains("all")
-                || (tag.contains("v1") && tag.contains("v2"))
-            {
-                voice = Voice::Duet;
-            } else {
-                voice = Voice::Lead;
-            }
-            matched_tag = Some(tag.to_string());
-            text = text.replace(tag, "").trim().to_string();
+    } else if let Some(start) = text.find("{agent:")
+        && let Some(end) = text[start..].find('}')
+    {
+        let tag = &text[start..start + end + 1];
+        if tag.contains("v2") && !tag.contains("v1") {
+            voice = Voice::Counter;
+        } else if tag.contains("both")
+            || tag.contains("all")
+            || (tag.contains("v1") && tag.contains("v2"))
+        {
+            voice = Voice::Duet;
+        } else {
+            voice = Voice::Lead;
         }
+        matched_tag = Some(tag.to_string());
+        text = text.replace(tag, "").trim().to_string();
     }
 
-    if let Some(ref tag) = matched_tag {
-        if let Some(ref mut word_list) = words {
-            word_list.retain_mut(|w| {
-                if w.text.contains(tag.as_str()) {
-                    w.text = w.text.replace(tag.as_str(), "").trim().to_string();
-                }
-                !w.text.is_empty()
-            });
-        }
+    if let Some(ref tag) = matched_tag
+        && let Some(ref mut word_list) = words
+    {
+        word_list.retain_mut(|w| {
+            if w.text.contains(tag.as_str()) {
+                w.text = w.text.replace(tag.as_str(), "").trim().to_string();
+            }
+            !w.text.is_empty()
+        });
     }
 
     (voice, text, words)

@@ -90,12 +90,11 @@ impl Kugou {
 
     async fn sheet(&self, candidate: &Candidate) -> Result<String> {
         // Try KRC first (word-by-word)
-        if let Ok(content) = self.download(candidate, "krc").await {
-            if let Ok(krc) = decode(&content) {
-                if !krc.trim().is_empty() {
-                    return Ok(krc);
-                }
-            }
+        if let Ok(content) = self.download(candidate, "krc").await
+            && let Ok(krc) = decode(&content)
+            && !krc.trim().is_empty()
+        {
+            return Ok(krc);
         }
         // Fallback to LRC (standard text format with [kana:] tags)
         let content = self.download(candidate, "lrc").await?;
@@ -243,11 +242,12 @@ impl LyricsProvider for Kugou {
         if !query.title.is_empty() {
             candidates.push(query.title.clone());
         }
-        if let Some(album) = query.album.as_deref() {
-            if !album.is_empty() && album != query.title {
-                candidates.push(format!("{album} {}", query.artist));
-                candidates.push(album.to_owned());
-            }
+        if let Some(album) = query.album.as_deref()
+            && !album.is_empty()
+            && album != query.title
+        {
+            candidates.push(format!("{album} {}", query.artist));
+            candidates.push(album.to_owned());
         }
 
         let mut songs = Vec::new();
@@ -430,13 +430,12 @@ pub(crate) fn parse_krc(sheet: &str) -> Vec<LyricsLine> {
 fn parse(sheet: &str, adjust_ms: i64) -> Vec<LyricsLine> {
     let mut offset_ms: i64 = adjust_ms;
     for line in sheet.lines() {
-        if let Some(rest) = line.strip_prefix("[offset:") {
-            if let Some(val) = rest
+        if let Some(rest) = line.strip_prefix("[offset:")
+            && let Some(val) = rest
                 .strip_suffix(']')
                 .and_then(|s| s.trim().parse::<i64>().ok())
-            {
-                offset_ms += val;
-            }
+        {
+            offset_ms += val;
         }
     }
 

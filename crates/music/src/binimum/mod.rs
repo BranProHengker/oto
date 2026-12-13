@@ -31,22 +31,22 @@ impl Binimum {
 
     async fn find(&self, query: &LyricsQuery) -> Result<Vec<Match>> {
         // 1. Try lrc.red search.json first (direct ISRC matching)
-        if let Ok(results) = self.find_lrcred_search(query).await {
-            if !results.is_empty() {
-                return Ok(results);
-            }
+        if let Ok(results) = self.find_lrcred_search(query).await
+            && !results.is_empty()
+        {
+            return Ok(results);
         }
         // 2. Try lrc.red api/v1 structured query (track & artist)
-        if let Ok(results) = self.find_endpoint(SEARCH_LRCRED_API, query, false).await {
-            if !results.is_empty() {
-                return Ok(results);
-            }
+        if let Ok(results) = self.find_endpoint(SEARCH_LRCRED_API, query, false).await
+            && !results.is_empty()
+        {
+            return Ok(results);
         }
         // 3. Try lrc.red api/v1 full-text query
-        if let Ok(results) = self.find_endpoint(SEARCH_LRCRED_API, query, true).await {
-            if !results.is_empty() {
-                return Ok(results);
-            }
+        if let Ok(results) = self.find_endpoint(SEARCH_LRCRED_API, query, true).await
+            && !results.is_empty()
+        {
+            return Ok(results);
         }
         // 4. Fallback to binimum if lrc.red didn't match
         self.find_endpoint(SEARCH_BINIMUM, query, false).await

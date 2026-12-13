@@ -338,7 +338,6 @@ impl Covers {
                 playcount: item.user_data.as_ref().and_then(|data| data.play_count),
                 ..TrackMeta::default()
             }),
-            ..Track::default()
         }
     }
 

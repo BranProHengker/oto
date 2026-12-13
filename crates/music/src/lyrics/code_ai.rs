@@ -682,9 +682,9 @@ fn align_response(
 
     if arr.len().abs_diff(lines.len()) <= 4 {
         let mut aligned = Vec::with_capacity(lines.len());
-        for index in 0..lines.len() {
+        for (index, line) in lines.iter().enumerate() {
             match arr.get(index) {
-                Some(code) if lines[index].trim().is_empty() || !code.trim().is_empty() => {
+                Some(code) if line.trim().is_empty() || !code.trim().is_empty() => {
                     aligned.push(code.clone())
                 }
                 _ => aligned.push(fallback(index)),

@@ -183,17 +183,15 @@ pub fn matched(query: &LyricsQuery, hit: &LyricsHit) -> bool {
         return true;
     }
 
-    if artists_match {
-        if let Some(duration) = hit.duration {
-            if !query.duration.is_zero()
-                && duration.as_secs().abs_diff(query.duration.as_secs()) <= CLOSE_ENOUGH
-            {
-                let query_non_latin = has_non_latin(&query.title);
-                let hit_non_latin = has_non_latin(&hit.title);
-                if query_non_latin != hit_non_latin {
-                    return true;
-                }
-            }
+    if artists_match
+        && let Some(duration) = hit.duration
+        && !query.duration.is_zero()
+        && duration.as_secs().abs_diff(query.duration.as_secs()) <= CLOSE_ENOUGH
+    {
+        let query_non_latin = has_non_latin(&query.title);
+        let hit_non_latin = has_non_latin(&hit.title);
+        if query_non_latin != hit_non_latin {
+            return true;
         }
     }
 
@@ -210,12 +208,11 @@ pub fn score(query: &LyricsQuery, hit: &LyricsHit) -> i64 {
             score -= i64::from(DRIFTED);
         }
     }
-    if titles_alike(&hit.title, &query.title) {
-        score += i64::from(TITLE);
-    } else if query
-        .album
-        .as_deref()
-        .is_some_and(|album| titles_alike(&hit.title, album))
+    if titles_alike(&hit.title, &query.title)
+        || query
+            .album
+            .as_deref()
+            .is_some_and(|album| titles_alike(&hit.title, album))
     {
         score += i64::from(TITLE);
     }
@@ -390,7 +387,7 @@ pub fn titles_alike(left: &str, right: &str) -> bool {
     false
 }
 
-fn title_candidates<'a>(text: &'a str) -> Vec<&'a str> {
+fn title_candidates(text: &str) -> Vec<&str> {
     let mut candidates = Vec::new();
     candidates.push(text);
 
@@ -404,17 +401,17 @@ fn title_candidates<'a>(text: &'a str) -> Vec<&'a str> {
         candidates.push(b.trim());
     }
 
-    if let Some((before, rest)) = text.split_once('(') {
-        if let Some((inside, _)) = rest.split_once(')') {
-            candidates.push(before.trim());
-            candidates.push(inside.trim());
-        }
+    if let Some((before, rest)) = text.split_once('(')
+        && let Some((inside, _)) = rest.split_once(')')
+    {
+        candidates.push(before.trim());
+        candidates.push(inside.trim());
     }
-    if let Some((before, rest)) = text.split_once('[') {
-        if let Some((inside, _)) = rest.split_once(']') {
-            candidates.push(before.trim());
-            candidates.push(inside.trim());
-        }
+    if let Some((before, rest)) = text.split_once('[')
+        && let Some((inside, _)) = rest.split_once(']')
+    {
+        candidates.push(before.trim());
+        candidates.push(inside.trim());
     }
 
     candidates.retain(|c| !c.is_empty());
@@ -642,13 +639,13 @@ pub fn to_standard_lrc(lyrics: &Lyrics) -> String {
                         sec_min, sec_sec, sec_cs, text
                     ));
                 }
-                if let Some(romanized) = &line.romanized {
-                    if !romanized.text.trim().is_empty() {
-                        out.push_str(&format!(
-                            "[{:02}:{:02}.{:02}] {}\n",
-                            minutes, seconds, centis, romanized.text
-                        ));
-                    }
+                if let Some(romanized) = &line.romanized
+                    && !romanized.text.trim().is_empty()
+                {
+                    out.push_str(&format!(
+                        "[{:02}:{:02}.{:02}] {}\n",
+                        minutes, seconds, centis, romanized.text
+                    ));
                 }
             }
         }
@@ -736,13 +733,13 @@ pub fn to_enhanced_lrc(lyrics: &Lyrics) -> String {
                         }
                     }
                 }
-                if let Some(romanized) = &line.romanized {
-                    if !romanized.text.trim().is_empty() {
-                        out.push_str(&format!(
-                            "[{:02}:{:02}.{:02}] {}\n",
-                            line_min, line_sec, line_cs, romanized.text
-                        ));
-                    }
+                if let Some(romanized) = &line.romanized
+                    && !romanized.text.trim().is_empty()
+                {
+                    out.push_str(&format!(
+                        "[{:02}:{:02}.{:02}] {}\n",
+                        line_min, line_sec, line_cs, romanized.text
+                    ));
                 }
             }
         }

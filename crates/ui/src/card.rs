@@ -14,7 +14,7 @@ use crate::button::Button;
 use crate::glass::{GLASS_BLUR, blurring};
 use crate::label::{TAILS, Tails as _};
 use crate::metrics::{Text, snapped};
-use crate::motion::{PRESS_SCALE, PRESS_SCALE_CARD, glow_fill, glowing, pressing, solid_fill};
+use crate::motion::{PRESS_SCALE, PRESS_SCALE_CARD, glow_fill, pressing, solid_fill};
 use crate::skeleton::Skeleton;
 use crate::table::STACKED_LEADING;
 use crate::theme::ActiveTheme as _;

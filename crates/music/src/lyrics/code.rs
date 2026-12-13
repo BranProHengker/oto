@@ -503,7 +503,7 @@ pub fn format_line_varied(raw: &str, backing: bool, dialect: CodeDialect, index:
     if matches!(
         first_lower.as_str(),
         "wait" | "waiting" | "hope" | "hoping" | "tunggu" | "menunggu"
-    ) && index % 3 == 0
+    ) && index.is_multiple_of(3)
     {
         let expr = nest_clauses(&words, dialect);
         return match dialect {

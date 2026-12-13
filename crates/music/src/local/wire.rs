@@ -749,8 +749,7 @@ pub fn album_from_tracks(
     name: &str,
     artist_refs: &[ArtistRef],
     tracks: &[Track],
-    year: i32,
-    release_date: String,
+    (year, release_date): (i32, String),
     release: ReleaseType,
     label: String,
 ) -> Album {
@@ -1347,8 +1346,7 @@ mod tests {
             "Album",
             &[artist_ref("Artist")],
             &[older, newer],
-            2026,
-            "2026".to_owned(),
+            (2026, "2026".to_owned()),
             ReleaseType::Album,
             String::new(),
         );

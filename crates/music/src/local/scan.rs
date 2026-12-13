@@ -367,8 +367,7 @@ fn group_albums(parsed: &[Tagged]) -> Vec<Album> {
                 &name,
                 &album_artists,
                 &tracks,
-                year,
-                release_date,
+                (year, release_date),
                 release,
                 label,
             ))
