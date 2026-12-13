@@ -1805,7 +1805,7 @@ async fn gather(
                     found.retain(|hit| music::lyrics::matched(&query, hit));
                     found
                 });
-            if found.as_ref().map_or(true, |v| v.is_empty()) && name != music::lyrics::LOCAL {
+            if found.as_ref().is_none_or(|v| v.is_empty()) && name != music::lyrics::LOCAL {
                 let primary = primary_artist(&query.artist);
                 let title_candidates = music::lyrics::search_titles(&query.title);
 

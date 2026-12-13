@@ -386,12 +386,6 @@ impl CatalogSource {
             .await;
     }
 
-    /// Every row of a playlist, its continuations followed to the end, kept for the next time
-    /// it opens.
-    pub(crate) async fn whole_playlist(&self, id: &str) -> Result<PlaylistDetail> {
-        self.read_whole(id, None).await
-    }
-
     /// Reads a whole playlist before its page opens and holds it for [`AHEAD_FRESH`], so
     /// [`Self::renew_playlist`] takes it instead of reading again. It is kept on disk as well, so
     /// the page shows its rows at once.

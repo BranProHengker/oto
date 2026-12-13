@@ -1285,7 +1285,7 @@ mod tests {
             .into_iter()
             .zip([2, 3, 1])
             .map(|(id, number)| Track {
-                album_id: Some("local-album:album".to_owned()),
+                album_id: Some("local-album:album".into()),
                 track_number: number,
                 ..test_track(id, id, "Artist", "Album")
             })
