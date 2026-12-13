@@ -777,6 +777,9 @@ pub struct Playback {
     fails: u64,
     /// The track given up on last, which a Sonora Session matches against the song it plays.
     given_up: Option<String>,
+    /// How many times something was started or asked for, so a Session can tell whether the
+    /// listener moved on while a song was held back.
+    starts: u64,
     /// Where the music of the track with this id starts after a section SponsorBlock skips from
     /// its opening. The previous button counts its restart window from there.
     lead_in: Option<(String, Duration)>,
@@ -940,6 +943,7 @@ impl Playback {
             ends: 0,
             fails: 0,
             given_up: None,
+            starts: 0,
             lead_in: None,
         };
         // Start the local engine at startup so files can play before the first scan.
@@ -1460,6 +1464,7 @@ impl Playback {
         let Some(radio) = radio else {
             return;
         };
+        self.starts += 1;
         self.fetch = Some(Io::global(cx).load(
             async move {
                 let (mut tracks, next) = radio.track_radio(&id, None).await?;
@@ -2053,6 +2058,7 @@ impl Playback {
         origin: Option<Origin>,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.starts += 1;
         if self.hand_over(&tracks, index, origin.as_ref(), cx) {
             return false;
         }
@@ -2117,6 +2123,7 @@ impl Playback {
             self.track = None;
             self.state = PlaybackState::Loading;
         }
+        self.starts += 1;
         self.fetch = Some(match running {
             Some(running) => running,
             None => self.collect(origin.clone(), client, Duration::ZERO, cx),
@@ -2622,6 +2629,7 @@ impl Playback {
         let heard = self.queue.read(cx).ids();
         let marks = self.ai_marks(&id, cx);
         self.sought = None;
+        self.starts += 1;
         self.fetch = Some(Io::global(cx).load(
             async move {
                 let (mut tracks, mut next) = radio.track_radio(&id, None).await?;
@@ -2818,6 +2826,7 @@ impl Playback {
             return self.toggle_play(cx);
         }
         self.fetch = None;
+        self.starts += 1;
         let suggested = self.queue.read(cx).kind(position) == Some(crate::QueueKind::Suggested);
         let track = self
             .queue
@@ -3255,6 +3264,11 @@ impl Playback {
     /// The track given up on last after it failed to load.
     pub fn given_up(&self) -> Option<&String> {
         self.given_up.as_ref()
+    }
+
+    /// How many starts and fetches were asked for since launch.
+    pub fn starts(&self) -> u64 {
+        self.starts
     }
 
     pub fn state(&self) -> &PlaybackState {

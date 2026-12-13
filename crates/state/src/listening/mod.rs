@@ -192,12 +192,6 @@ pub struct Listening {
     http: reqwest::Client,
     /// The health check of a server the listener asked to save.
     saving: Option<Task<()>>,
-    /// This app's own copies of session tracks from a provider whose artwork is private, read by
-    /// id so their covers load with this account. `None` marks a track that could not be read.
-    own: HashMap<TrackId, Option<Track>>,
-    /// The read of those copies under way. Only a current track still being read holds
-    /// playback back, and the queue picks up the rest as they arrive.
-    reading: Option<Task<()>>,
     /// Whether the last save was turned down. It stays so until a save goes through.
     rejected: bool,
     /// The session's songs from other providers, as found on the one here.
@@ -1341,7 +1335,11 @@ impl Listening {
             return false;
         };
         let near = !total.is_zero() && total.saturating_sub(playback.live_position()) < LATE;
-        if next != Some(id) || !near || !playback.wants_playing() || playback.is_loading() {
+        if next.as_deref() != Some(id)
+            || !near
+            || !playback.wants_playing()
+            || playback.is_loading()
+        {
             return false;
         }
         let since = *self.deferred.get_or_insert_with(Instant::now);

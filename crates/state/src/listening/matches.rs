@@ -318,7 +318,7 @@ impl Pairing<'_> {
         let next = self
             .session
             .iter_mut()
-            .find(|(found, _, taken)| !*taken && found.as_ref() == Some(id));
+            .find(|(found, _, taken)| !*taken && found.as_deref() == Some(id));
         match next {
             Some((_, carried, taken)) => {
                 *taken = true;
@@ -376,7 +376,7 @@ fn listed(shared: &Shared) -> impl Iterator<Item = (Carried, bool)> + '_ {
 fn foreign(carried: &Carried, session: &str, here: &str) -> Option<Foreign> {
     let provider = carried.from(session);
     let id = carried.id.clone()?;
-    (provider != here && !id.plays_locally()).then(|| Foreign {
+    (provider != here && !music::plays_locally(&id)).then(|| Foreign {
         provider: provider.to_owned(),
         id,
     })
