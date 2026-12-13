@@ -153,8 +153,7 @@ fn best(song: &SongRef, found: Vec<Track>, proof: Proof) -> Option<Hit> {
         .collect();
     let earliest = fits
         .iter()
-        .filter(|(_, track)| track.year > 0)
-        .map(|(_, track)| track.year)
+        .filter_map(|(_, track)| track.meta.released_year)
         .min();
     let popular = fits
         .iter()
@@ -163,7 +162,7 @@ fn best(song: &SongRef, found: Vec<Track>, proof: Proof) -> Option<Hit> {
         .filter(|most| *most > 0);
     fits.into_iter()
         .map(|(fit, track)| {
-            let original = earliest.is_some() && Some(track.year) == earliest;
+            let original = earliest.is_some() && track.meta.released_year == earliest;
             let liked = popular == Some(track.popularity);
             let score = fit.score + u32::from(original) * 25 + u32::from(liked) * 15;
             (Fit { score, ..fit }, track)
@@ -520,7 +519,9 @@ mod tests {
     }
 
     fn dated(mut track: Track, date: &str) -> Track {
-        track.year = date[..4].parse().unwrap();
+        track
+            .meta
+            .edit(|meta| meta.released_year = date[..4].parse().ok());
         track
     }
 

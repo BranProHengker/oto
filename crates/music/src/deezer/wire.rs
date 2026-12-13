@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use crate::{
     AccountChoice, Album, ArtistRef, CoverOrigin, Credit, Genre, GenreItem, GenreSection, Meta,
-    Playlist, ReleaseType, SavedArtist, Track, UserProfile, calendar, escape,
+    Playlist, ReleaseType, SavedArtist, Track, TrackMeta, UserProfile, calendar, escape,
 };
 
 /// Sets a smart tracklist's id apart from a playlist's, so a later lookup knows to ask for
