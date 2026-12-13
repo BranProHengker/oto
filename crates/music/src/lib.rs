@@ -48,6 +48,7 @@ pub mod tidal;
 pub mod tls;
 mod trim;
 pub mod trouble;
+pub mod unison;
 pub mod vault;
 pub mod youtube;
 

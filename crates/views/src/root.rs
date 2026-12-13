@@ -1691,8 +1691,7 @@ impl Render for Root {
         let root = root.child(ui::lingers());
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         let root = root.child(WindowFrame::new());
-        let root = root.child(volume_wheel_capture());
-        root
+        root.child(volume_wheel_capture())
     }
 }
 

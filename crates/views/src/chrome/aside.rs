@@ -1193,13 +1193,14 @@ impl Aside {
                 // so LocalLyrics reads the newly saved file immediately instead of the old one.
                 for other_ext in ["ttml", "TTML", "lrc", "LRC", "krc", "KRC"] {
                     let sibling = target.with_extension(other_ext);
-                    if sibling != target && sibling.is_file() {
-                        if let Err(err) = std::fs::remove_file(&sibling) {
-                            log::warn!(
-                                "lyrics: cannot remove old sidecar {}: {err}",
-                                sibling.display()
-                            );
-                        }
+                    if sibling != target
+                        && sibling.is_file()
+                        && let Err(err) = std::fs::remove_file(&sibling)
+                    {
+                        log::warn!(
+                            "lyrics: cannot remove old sidecar {}: {err}",
+                            sibling.display()
+                        );
                     }
                 }
                 let filename = target
