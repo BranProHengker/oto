@@ -187,8 +187,14 @@ impl Render for SessionCode {
         let shown = listening
             .room()
             .filter(|_| listening.code_shown())
-            .map(|room| (room.code.clone(), room.provider.clone()));
-        let Some((code, provider)) = shown else {
+            .map(|room| {
+                (
+                    room.code.clone(),
+                    room.provider.clone(),
+                    room.takes_any_provider(),
+                )
+            });
+        let Some((code, provider, any)) = shown else {
             if self.shown {
                 self.release(window, cx);
             }
@@ -204,6 +210,10 @@ impl Render for SessionCode {
             .read(cx)
             .account(&provider)
             .map_or(provider, |(name, _)| name.to_owned());
+        let detail = match any {
+            true => t!("devices-session-code-detail-any"),
+            false => t!("devices-session-code-detail", provider = provider),
+        };
         let spoken = spaced(&code);
         let copied = code.clone();
 
@@ -223,7 +233,7 @@ impl Render for SessionCode {
             .child(
                 Modal::new("session-code", t!("devices-session-code-title"))
                     .w(cx.theme().metrics.cover * WIDTH)
-                    .detail(t!("devices-session-code-detail", provider = provider))
+                    .detail(detail)
                     .child(
                         div().flex().justify_center().child(
                             // read out as the digits in their groups, not as one large number
@@ -282,6 +292,7 @@ pub(crate) fn people(room: &Room) -> Vec<JamMember> {
             image: member.image.clone(),
             host: member.host,
             you: room.is_you(member),
+            provider: member.provider.clone(),
         })
         .collect();
     people.sort_by_key(|member| !member.host);

@@ -845,6 +845,8 @@ struct Appearance {
     /// Whether the app paints its frosted treatments. The key kept its old name, which stood
     /// for a blurred desktop behind the window, so a stored preference carries over.
     blur: bool,
+    /// Whether pages lay a banner, a washed cover or a darkened accent behind the hero.
+    backdrops: bool,
     /// Whether a see-through window asks the platform to blur the desktop behind it.
     blur_window: bool,
     font_size: f32,
@@ -1248,6 +1250,7 @@ impl Default for Appearance {
             row_size: RowSize::default().id().to_owned(),
             page_width: PageWidth::default().id().to_owned(),
             blur: true,
+            backdrops: true,
             blur_window: true,
             font_size: DEFAULT_FONT_SIZE,
             transparent: false,
@@ -1953,6 +1956,11 @@ impl AppSettings {
     /// Whether the app paints its frosted treatments. See `ui::blurring`.
     pub fn blur(&self) -> bool {
         self.values.appearance.blur
+    }
+
+    /// Whether pages lay a banner, a washed cover or a darkened accent behind the hero.
+    pub fn backdrops(&self) -> bool {
+        self.values.appearance.backdrops
     }
 
     pub fn blur_window(&self) -> bool {

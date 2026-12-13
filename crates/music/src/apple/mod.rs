@@ -29,8 +29,8 @@ use async_trait::async_trait;
 
 use crate::apple::playback::Factory;
 use crate::features::{
-    AiMarks, Downloads, EditableLibrary, Keeps, NewReleases, Pins, PlaylistArrival, PlaylistOrder,
-    PublicService, Qualities, Radio, ServiceIds, SongArrival,
+    AiMarks, Downloads, EditableLibrary, IsrcLookup, Keeps, NewReleases, Pins, PlaylistArrival,
+    PlaylistOrder, PublicService, Qualities, Radio, ServiceIds, SongArrival,
 };
 use crate::{
     Arrival, Catalog, Features, InputSource, MusicApi as _, MusicProvider, PromptSink,
@@ -150,6 +150,7 @@ fn session(client: AppleClient, profile: crate::UserProfile) -> ProviderSession 
             .with::<dyn EditableLibrary>(api.clone())
             .with::<dyn PlaylistOrder>(api.clone())
             .with::<dyn crate::features::PlaylistVisibility>(api.clone())
+            .with::<dyn IsrcLookup>(api.clone())
             .with::<dyn AiMarks>(marks)
             .fact(Keeps)
             .fact(Downloads)

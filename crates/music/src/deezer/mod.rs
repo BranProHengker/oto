@@ -17,8 +17,8 @@ use async_trait::async_trait;
 
 use crate::deezer::playback::Factory;
 use crate::features::{
-    AiMarks, CollectionRadio, Downloads, Keeps, PlaylistCovers, PlaylistOrder, PublicService,
-    Qualities, Radio, ServiceIds,
+    AiMarks, CollectionRadio, Downloads, IsrcLookup, Keeps, PlaylistCovers, PlaylistOrder,
+    PublicService, Qualities, Radio, ServiceIds,
 };
 use crate::{
     AccountChoice, AccountChoices, AccountKind, Features, InputSource, MusicApi as _,
@@ -115,6 +115,7 @@ fn session(client: DeezerClient, profile: crate::UserProfile) -> ProviderSession
             .with::<dyn CollectionRadio>(api.clone())
             .with::<dyn PlaylistCovers>(api.clone())
             .with::<dyn PlaylistOrder>(api.clone())
+            .with::<dyn IsrcLookup>(api.clone())
             .with::<dyn AiMarks>(marks)
             .fact(Keeps)
             .fact(Downloads)

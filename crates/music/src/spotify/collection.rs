@@ -195,6 +195,11 @@ fn track_from(uri: &str, track: &TrackMessage) -> Track {
         disc_number: track.disc_number.unwrap_or_default().max(0) as u32,
         tags: track.tags.clone(),
         meta: Meta::from(TrackMeta {
+            isrc: track
+                .external_id
+                .iter()
+                .filter(|external| external.kind().eq_ignore_ascii_case("isrc"))
+                .find_map(|external| non_empty(external.id.as_deref()).map(str::to_owned)),
             languages: track.language_of_performance.clone(),
             ..TrackMeta::default()
         }),

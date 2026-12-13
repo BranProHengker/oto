@@ -244,6 +244,9 @@ pub struct TrackMeta {
     /// The year the track came out, when the provider names it on a track listing.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub released_year: Option<i32>,
+    /// The International Standard Recording Code, when the provider names it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub isrc: Option<String>,
     /// Whether the service marks the track as made by AI. Only Tidal says so with every listing,
     /// and the other services answer through [`crate::features::AiMarks`].
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -257,6 +260,7 @@ static NO_META: TrackMeta = TrackMeta {
     languages: Vec::new(),
     work: None,
     released_year: None,
+    isrc: None,
     ai: false,
 };
 

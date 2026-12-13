@@ -1633,6 +1633,7 @@ fn members_of<'a>(
                 image: image_of(image),
                 host: !owner.is_empty() && (id == owner || username == owner),
                 you: id == own || username == own,
+                provider: None,
             })
         })
         .collect::<Vec<_>>();

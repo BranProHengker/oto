@@ -21,13 +21,15 @@ use tokio::sync::RwLock;
 
 use crate::cover::{self, CoverLimits};
 use crate::engine::Loudness;
-use crate::features::{CollectionRadio, PlaylistCovers, PlaylistOrder, PlaylistVisibility, Radio};
+use crate::features::{
+    CollectionRadio, IsrcLookup, PlaylistCovers, PlaylistOrder, PlaylistVisibility, Radio,
+};
 use crate::tidal::auth::{self, Credentials, Lane};
 use crate::tidal::manifest::Manifest;
 use crate::tidal::{lock, wire};
 use crate::{
     Album, AlbumCatalogue, AlbumDetail, Artist, ArtistCatalogue, ArtistProfile, Encoding, Genre,
-    GenreDetail, GenreItem, GenreSection, HomeFeed, MediaKind, MusicApi, Offer, Page, Pages,
+    GenreDetail, GenreItem, GenreSection, HomeFeed, Isrc, MediaKind, MusicApi, Offer, Page, Pages,
     Playlist, PlaylistDetail, Quality, RadioSeed, SUGGESTIONS, SavedArtist, SignInFailure,
     SignInProblem, Track, UserProfile, distinct_covers, escape,
 };
@@ -36,6 +38,9 @@ const V1: &str = "https://api.tidal.com/v1";
 const V2: &str = "https://api.tidal.com/v2";
 /// Tidal's published api, which removes a playlist row by its id rather than its position.
 const OPENAPI: &str = "https://openapi.tidal.com/v2";
+/// How many of the tracks sharing an ISRC are read. Tidal lists every release of a recording,
+/// and the first few hold the album and the single it is shared from.
+const ISRC_TRACKS: usize = 5;
 
 /// The web player version every call names. The `v2` home feed refuses a call without one
 /// with a bare `400`, and the rest of the api ignores it. It is the version tidalapi sends.
@@ -1795,6 +1800,34 @@ impl Radio for TidalClient {
             }),
         };
         Ok((tracks, None))
+    }
+}
+
+/// The openapi finds the ids under an ISRC, and each is read through v1 like every other track,
+/// so it carries the same fields and is left out when it does not play in the account's country.
+#[async_trait]
+impl IsrcLookup for TidalClient {
+    async fn by_isrc(&self, isrc: &Isrc) -> Result<Vec<Track>> {
+        let found = self
+            .read(OPENAPI, "/tracks", &[("filter[isrc]", isrc.as_str())])
+            .await
+            .context("cannot look an isrc up on tidal")?;
+        let ids: Vec<&str> = found
+            .get("data")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|row| wire::text(row, "id"))
+            .take(ISRC_TRACKS)
+            .collect();
+        let mut tracks = Vec::with_capacity(ids.len());
+        for id in ids {
+            match self.track(id).await {
+                Ok(track) => tracks.push(track),
+                Err(error) => log::debug!("tidal: cannot read the isrc's track {id}: {error:#}"),
+            }
+        }
+        Ok(tracks)
     }
 }
 

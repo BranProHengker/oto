@@ -9,6 +9,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Support cross-provider song matching in Listening Sessions using ISRC lookup and title/artist/duration matching, with provider badges on members and disabled-reason tooltips on transport controls.
+- Show blurred cover backdrops behind album and playlist heroes, and darkened accent backdrops behind Library, History, Radio, and New Releases heroes.
 - Add **Favorites** filter on album and playlist pages, plus revealing local songs in folder and opening albums from the song page hero.
 - Add multi-song drag-and-drop into playlists and the upcoming queue, and hover prefetching for tracks, albums, playlists, and searches.
 - Add Unison lyrics attribution, Soloist output-device fallback toast, and local full release-date album sorting.

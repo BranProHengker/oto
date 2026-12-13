@@ -89,6 +89,9 @@ impl Timeline {
             .detach();
         let sponsorblock = Sonora::global(cx).sponsorblock.clone();
         cx.observe(&sponsorblock, |_, _, cx| cx.notify()).detach();
+        // a Session holding playback for a song this service lacks takes the seek bar with it
+        let listening = Sonora::global(cx).listening.clone();
+        cx.observe(&listening, |_, _, cx| cx.notify()).detach();
         Self {
             playback,
             settings,
@@ -221,7 +224,9 @@ impl Render for Timeline {
 
         let playback = self.playback.read(cx);
         let streaming = playback.shown_listen_mode(cx).live();
-        let seekable = playback.has_shown_track(cx) && !streaming;
+        // a Session holding playback for a song this service lacks seeks nowhere either
+        let held = Sonora::global(cx).listening.read(cx).held().is_some();
+        let seekable = playback.has_shown_track(cx) && !streaming && !held;
         let (elapsed, total) = playback.shown_time(cx);
         // A station has no length for the line to fill, and how long it has played says nothing,
         // so the line stays empty and the elapsed clock blank while it keeps its width

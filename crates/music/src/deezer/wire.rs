@@ -400,7 +400,10 @@ pub fn track(value: &Value) -> Option<Track> {
         explicit: truthy(value, &["explicit_lyrics", "EXPLICIT_LYRICS"]),
         track_number: number(value, &["TRACK_NUMBER", "track_position"]).unwrap_or(0) as u32,
         disc_number: number(value, &["DISK_NUMBER", "disk_number"]).unwrap_or(1) as u32,
-        meta: Meta::default(),
+        meta: Meta::from(TrackMeta {
+            isrc: plain(value, &["ISRC", "isrc"]),
+            ..TrackMeta::default()
+        }),
         ..Track::default()
     };
     track.mark_subtitle(&subtitle);

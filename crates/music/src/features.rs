@@ -17,8 +17,8 @@ use async_trait::async_trait;
 use jiff::civil::Date;
 
 use crate::{
-    Arrival, ArtistCatalogue, ImportedPlaylist, MediaKind, MusicApi, Offer, PinOutcome, PinTarget,
-    PinTargetKind, RadioSeed, RadioStation, RuleVocabulary, SkipSegment, SmartPlaylist,
+    Arrival, ArtistCatalogue, ImportedPlaylist, Isrc, MediaKind, MusicApi, Offer, PinOutcome,
+    PinTarget, PinTargetKind, RadioSeed, RadioStation, RuleVocabulary, SkipSegment, SmartPlaylist,
     SmartPlaylistUpdate, SmartRules, StationDraft, Track, TrackTags,
 };
 
@@ -312,6 +312,16 @@ pub struct PublicService {
     pub ids: ServiceIds,
 }
 
+/// The provider finds its songs by ISRC, which matches a song shared from another service
+/// more surely than a search by its name.
+#[async_trait]
+pub trait IsrcLookup: Send + Sync {
+    /// Every song of this provider that carries `isrc`. Several releases often share one, such as
+    /// the single, the album and a compilation, so the caller picks among them. A code the
+    /// provider does not know answers with none rather than an error.
+    async fn by_isrc(&self, isrc: &Isrc) -> Result<Vec<Track>>;
+}
+
 /// The ids of a [`PublicService`] that ListenBrainz keeps apart from the page of a listen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ServiceIds {
@@ -333,6 +343,7 @@ impl Feature for dyn PlaylistVisibility {}
 impl Feature for dyn SmartPlaylists {}
 impl Feature for dyn RadioStations {}
 impl Feature for dyn ServerShares {}
+impl Feature for dyn IsrcLookup {}
 impl Feature for dyn EditableLibrary {}
 impl Feature for dyn TagEditing {}
 impl Feature for dyn FileDeletion {}

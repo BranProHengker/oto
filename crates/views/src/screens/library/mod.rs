@@ -35,6 +35,7 @@ use crate::shared::album_grid::{AlbumTiles, CardGrid, TileLook};
 use crate::shared::blend::{self, Joined};
 use crate::shared::hero::{HeroMetaStrip, HeroPlayButton, PageHero};
 use crate::shared::pins::Pinned as _;
+use crate::shared::stage::Stage;
 use crate::shared::tracks::{
     self, PlaybackStatus, SONGS_COLUMNS, TrackField, TrackSource, Tracks, playback_status,
 };
@@ -801,6 +802,7 @@ impl LibraryView {
         PageHero::new("library-hero", title)
             .fallback(icon)
             .accent()
+            .when(Stage::shown(cx), PageHero::shadowed)
             .eyebrow(eyebrow)
             .meta(strip)
             .actions(
@@ -1414,7 +1416,7 @@ impl Render for LibraryView {
                     .map(|page| crate::chrome::Chrome::sides(Pixels::ZERO, window, cx).pad(page))
                     .pt(inset)
                     .pb(inset)
-                    .child(div().px(inset).child(self.header(cx)))
+                    .child(Stage::new(self.header(cx), &self.scrollbar).accent())
                     .child(self.listed(framed, cx))
                     .when_some(note, |this, note| this.child(note))
                     .into_any_element()

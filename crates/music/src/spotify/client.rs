@@ -3,7 +3,8 @@ use std::sync::Arc;
 
 use crate::connect::{Connect, Pairing};
 use crate::features::{
-    CollectionRadio, NewReleases, Pins, PlaylistCovers, PlaylistOrder, PlaylistVisibility, Radio,
+    CollectionRadio, IsrcLookup, NewReleases, Pins, PlaylistCovers, PlaylistOrder,
+    PlaylistVisibility, Radio,
 };
 use crate::{MediaKind, MusicApi, escape};
 use anyhow::{Context as _, Result};
@@ -382,6 +383,13 @@ impl PlaylistOrder for LibrespotClient {
         wanted: &[String],
     ) -> Result<()> {
         playlists::reorder(&self.session, playlist_id, seen, wanted).await
+    }
+}
+
+#[async_trait]
+impl IsrcLookup for LibrespotClient {
+    async fn by_isrc(&self, isrc: &crate::Isrc) -> Result<Vec<Track>> {
+        search::by_isrc(&self.session, isrc).await
     }
 }
 

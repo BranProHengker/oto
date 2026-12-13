@@ -23,6 +23,7 @@ mod live_tests;
 pub mod local;
 pub mod lrclib;
 pub mod lyrics;
+pub mod matching;
 mod models;
 mod mp4;
 pub mod musixmatch;
@@ -38,6 +39,7 @@ pub mod scrobble;
 mod sink;
 pub mod smart;
 pub mod soloist;
+mod song_ref;
 mod spectrum;
 mod sponsorblock;
 pub mod spotify;
@@ -84,6 +86,7 @@ pub use smart::{
     Condition, FieldKind, Operand, OperandShape, Operator, Problem, Rule, RuleGroup, RuleProblem,
     RuleVocabulary, SmartPlaylist, SmartPlaylistUpdate, SmartRules, field_kind, parse_number,
 };
+pub use song_ref::{Isrc, SongRef};
 pub use spectrum::{Analyzer, Level, Listening, Spectrum, Watch};
 pub use sponsorblock::{SkipSegment, SponsorBlock};
 

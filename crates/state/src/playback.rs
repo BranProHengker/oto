@@ -771,6 +771,12 @@ pub struct Playback {
     /// How many tracks played out to their end, which a Sonora Session tells apart from the
     /// listener moving on.
     ends: u64,
+    /// How many tracks were given up on after failing to load, which a Sonora Session tells
+    /// apart from the listener moving on, so one member's failure never skips the song for
+    /// everyone.
+    fails: u64,
+    /// The track given up on last, which a Sonora Session matches against the song it plays.
+    given_up: Option<String>,
     /// Where the music of the track with this id starts after a section SponsorBlock skips from
     /// its opening. The previous button counts its restart window from there.
     lead_in: Option<(String, Duration)>,
@@ -932,6 +938,8 @@ impl Playback {
             local: false,
             seeks: 0,
             ends: 0,
+            fails: 0,
+            given_up: None,
             lead_in: None,
         };
         // Start the local engine at startup so files can play before the first scan.
@@ -3239,6 +3247,16 @@ impl Playback {
         self.ends
     }
 
+    /// How many tracks failed to load and were given up on since launch.
+    pub fn fails(&self) -> u64 {
+        self.fails
+    }
+
+    /// The track given up on last after it failed to load.
+    pub fn given_up(&self) -> Option<&String> {
+        self.given_up.as_ref()
+    }
+
     pub fn state(&self) -> &PlaybackState {
         &self.state
     }
@@ -4145,6 +4163,8 @@ impl Playback {
             }
             BackendEvent::Unavailable { timed_out, .. } => {
                 let failed = self.track.take();
+                self.fails += 1;
+                self.given_up = failed.as_ref().and_then(|track| track.id.clone());
                 let target = failed.as_ref().and_then(song_target);
                 let name = failed
                     .as_ref()

@@ -18,6 +18,7 @@ use crate::shared::album_grid::CardGrid;
 use crate::shared::cards;
 use crate::shared::cells;
 use crate::shared::hero::{HeroMetaStrip, PageHero, release_date_label};
+use crate::shared::stage::Stage;
 use crate::shared::trouble;
 
 /// How far a width has to move before the grid is packed again.
@@ -102,6 +103,7 @@ impl ReleasesView {
         PageHero::new("releases-hero", t!("nav-releases"))
             .fallback("icons/bell.svg")
             .accent()
+            .when(Stage::shown(cx), PageHero::shadowed)
             .when(releases.state() != ReleasesState::Unsupported, |hero| {
                 hero.eyebrow(t!("releases-eyebrow")).meta(strip)
             })
@@ -297,13 +299,15 @@ impl Render for ReleasesView {
 
         Scroller::new("releases-page", &self.scrollbar)
             .bottom_inset(Chrome::bottom(cx))
-            .p(pad)
+            .py(pad)
+            .child(Stage::new(self.header(count, cx), &self.scrollbar).accent())
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .gap_6()
-                    .child(self.header(count, cx))
+                    .pt_6()
+                    .px(pad)
                     .when(supported, |content| content.child(self.filters(cx)))
                     .children(note)
                     .children(body)

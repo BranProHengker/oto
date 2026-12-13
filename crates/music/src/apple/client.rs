@@ -27,12 +27,13 @@ use crate::apple::recommend;
 use crate::apple::wire::{self, Resource};
 use crate::engine::Loudness;
 use crate::features::{
-    EditableLibrary, NewReleases, Pins, PlaylistOrder, PlaylistVisibility, Radio,
+    EditableLibrary, IsrcLookup, NewReleases, Pins, PlaylistOrder, PlaylistVisibility, Radio,
 };
 use crate::{
     Album, AlbumCatalogue, AlbumDetail, Artist, ArtistCatalogue, ArtistProfile, Found, Genre,
-    GenreDetail, GenreItem, GenreSection, HomeFeed, MediaKind, MusicApi, Page, Pages, PinOutcome,
-    PinTarget, PinTargetKind, Playlist, PlaylistDetail, SavedArtist, Track, UserProfile, escape,
+    GenreDetail, GenreItem, GenreSection, HomeFeed, Isrc, MediaKind, MusicApi, Page, Pages,
+    PinOutcome, PinTarget, PinTargetKind, Playlist, PlaylistDetail, SavedArtist, Track,
+    UserProfile, escape,
 };
 
 /// The API the web player calls.
@@ -2632,6 +2633,29 @@ impl PlaylistVisibility for AppleClient {
             serde_json::json!({ "attributes": { "isPublic": public } }),
         )
         .await
+    }
+}
+
+/// Looks the code up in the account's own storefront, so every song found can play there.
+#[async_trait]
+impl IsrcLookup for AppleClient {
+    async fn by_isrc(&self, isrc: &Isrc) -> Result<Vec<Track>> {
+        let body = self
+            .get(
+                &self.catalog("/songs"),
+                &[
+                    ("filter[isrc]", isrc.as_str()),
+                    ("include", "artists,albums"),
+                ],
+            )
+            .await
+            .context("cannot look an isrc up on apple music")?;
+        let answered: wire::Answer = wire::answer(&body);
+        Ok(answered
+            .data
+            .iter()
+            .filter_map(|row| wire::song(row, &self.root_genre))
+            .collect())
     }
 }
 

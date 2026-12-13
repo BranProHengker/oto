@@ -20,8 +20,8 @@ use anyhow::{Context as _, Result};
 use async_trait::async_trait;
 
 use crate::features::{
-    AiMarks, CollectionRadio, Downloads, Keeps, PlaylistCovers, PlaylistOrder, PlaylistVisibility,
-    PublicService, Qualities, Radio, ServiceIds,
+    AiMarks, CollectionRadio, Downloads, IsrcLookup, Keeps, PlaylistCovers, PlaylistOrder,
+    PlaylistVisibility, PublicService, Qualities, Radio, ServiceIds,
 };
 use crate::tidal::auth::{Credentials, Lane};
 use crate::tidal::playback::Factory;
@@ -204,6 +204,7 @@ async fn session(client: TidalClient) -> Result<ProviderSession> {
             .with::<dyn PlaylistCovers>(api.clone())
             .with::<dyn PlaylistOrder>(api.clone())
             .with::<dyn PlaylistVisibility>(api.clone())
+            .with::<dyn IsrcLookup>(api.clone())
             .with::<dyn AiMarks>(Arc::new(ai::Marks))
             .fact(Keeps)
             .fact(Downloads)

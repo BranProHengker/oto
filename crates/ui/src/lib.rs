@@ -167,7 +167,7 @@ pub use tabs::{TabBar, Tabs};
 pub use theme::{
     ActiveTheme, BACKDROP_TRANSPARENCY, COMPOSITOR_OPACITY, CoverFill, Look, MAX_FONT,
     MAX_LYRICS_SCALE, MAX_TRANSPARENCY, MIN_FONT, MIN_LYRICS_SCALE, Theme, ThemeKind,
-    ThemeOverrides, WindowBlur, backdrop, legible,
+    ThemeOverrides, WindowBlur, backdrop, contrast, legible,
 };
 pub use themed::Themed;
 pub use time::{clock, runtime, tabular};

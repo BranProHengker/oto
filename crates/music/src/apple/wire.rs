@@ -176,6 +176,7 @@ pub struct Attributes<'a> {
     pub date_added: Leaf<'a>,
     pub last_modified_date: Leaf<'a>,
     pub duration_in_millis: Leaf<'a>,
+    pub isrc: Leaf<'a>,
     pub track_number: Leaf<'a>,
     pub disc_number: Leaf<'a>,
     pub track_count: Leaf<'a>,
@@ -1378,6 +1379,7 @@ fn song_as(value: &Resource, id: String, root: &str) -> Option<Track> {
             .map(str::to_owned)
             .collect(),
         meta: TrackMetaModel::from(TrackMeta {
+            isrc: text(&attributes.isrc),
             released_year: attributes
                 .release_date
                 .as_str()

@@ -1,9 +1,9 @@
 use anyhow::{Context as _, Result};
 use librespot_core::Session;
 
-use crate::Track;
 use crate::spotify::collection;
 use crate::spotify::pace::paced;
+use crate::{Isrc, Track};
 
 const TRACK_PREFIX: &str = "spotify:track:";
 
@@ -34,6 +34,14 @@ pub async fn search(session: &Session, query: &str) -> Result<Vec<Track>> {
         .iter()
         .filter_map(|uri| known.get(uri).cloned())
         .collect())
+}
+
+/// The songs carrying `isrc`, found through the search's `isrc:` filter. Only a hit whose own
+/// metadata names the code is kept, so a search that reads the filter as plain words finds none.
+pub(super) async fn by_isrc(session: &Session, isrc: &Isrc) -> Result<Vec<Track>> {
+    let mut found = search(session, &format!("isrc:{isrc}")).await?;
+    found.retain(|track| track.meta.isrc.as_deref().and_then(Isrc::read).as_ref() == Some(isrc));
+    Ok(found)
 }
 
 fn escaped(query: &str) -> String {
