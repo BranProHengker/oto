@@ -213,7 +213,7 @@ impl SongView {
             .read(cx)
             .album()
             .map(|detail| detail.album.name.clone())
-            .unwrap_or_else(|| track.album.clone());
+            .unwrap_or_else(|| track.album.to_string());
         if name.trim().is_empty() {
             return None;
         }
@@ -230,7 +230,11 @@ impl SongView {
     /// The button that shows a local song's file in the system's file manager. `None` for a song
     /// that is not a file on disk.
     fn reveal_button(track: &Track) -> Option<Button> {
-        let path = track.id.as_deref().and_then(music::path_from_track_id)?;
+        let path = track
+            .id
+            .as_deref()
+            .and_then(music::path_from_track_id)?
+            .to_path_buf();
         Some(
             Button::new("song-reveal")
                 .outline()
@@ -452,21 +456,22 @@ impl SongView {
                 );
 
             children.push(match credit.id {
-                Some(id) => row
-                    .id(("song-credit", index))
-                    // The link role comes from `Link`. The name is the credit's
-                    // and its role follows as the description.
-                    .aria_label(name)
-                    .aria_description(role)
-                    .cursor_pointer()
-                    .rounded(theme.radius)
-                    .link(Destination::Artist(id.into()))
-                    .glowed(theme.secondary_hover)
-                    .on_hover({
-                        let peek = Peek::Artist(id.to_owned());
-                        move |resting, _, cx| rest(peek.clone(), Spot::Link, *resting, cx)
-                    })
-                    .into_any_element(),
+                Some(id) => {
+                    let peek = Peek::Artist(id.clone());
+                    row.id(("song-credit", index))
+                        // The link role comes from `Link`. The name is the credit's
+                        // and its role follows as the description.
+                        .aria_label(name)
+                        .aria_description(role)
+                        .cursor_pointer()
+                        .rounded(theme.radius)
+                        .link(Destination::Artist(id.into()))
+                        .glowed(theme.secondary_hover)
+                        .on_hover(move |resting, _, cx| {
+                            rest(peek.clone(), Spot::Link, *resting, cx)
+                        })
+                        .into_any_element()
+                }
                 None => row.into_any_element(),
             });
         }

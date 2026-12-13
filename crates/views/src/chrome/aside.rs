@@ -2554,8 +2554,8 @@ impl Aside {
                 }));
 
             let source_view = match link {
-                Some(url) => credit_link("lyrics-credit-link", from, url),
-                None => ui::spoken("lyrics-credit-source", from),
+                Some(url) => credit_link("lyrics-credit-link", from, url).into_any_element(),
+                None => ui::spoken("lyrics-credit-source", from).into_any_element(),
             };
             let source_row = div()
                 .flex()
