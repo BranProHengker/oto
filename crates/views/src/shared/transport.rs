@@ -167,7 +167,7 @@ pub(crate) fn like(
 /// Why the transport is off while a Session waits for a song that cannot play here, and whether
 /// moving to another song waits too. Only the listener hosting the Session can move it off such
 /// a song, so for everyone else the whole transport holds.
-struct Waiting {
+pub(crate) struct Waiting {
     said: SharedString,
     moving_on: bool,
 }
