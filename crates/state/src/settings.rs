@@ -4009,6 +4009,8 @@ mod tests {
                 LOCAL,
                 "Subsonic",
                 "Jellyfin",
+                "Plex",
+                "Unison",
                 "Spotify",
                 "YouTube Music",
                 "Apple Music",
