@@ -421,7 +421,6 @@ artist-filter-eps = EP
 artist-appears-on = Xuất hiện trong
 album-also-like = Có thể bạn cũng thích
 album-tab-albums = Album
-album-tab-artists = Nghệ sĩ
 album-label = ℗ { $label }
 
 # user profile page

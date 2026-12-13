@@ -444,7 +444,6 @@ artist-filter-eps = EP
 artist-appears-on = Появляется в
 album-also-like = Вам также может понравиться
 album-tab-albums = Альбомы
-album-tab-artists = Артисты
 album-label = ℗ { $label }
 
 # user profile page

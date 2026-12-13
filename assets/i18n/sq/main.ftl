@@ -398,7 +398,6 @@ artist-filter-eps = EP
 artist-appears-on = Shfaqet në
 album-also-like = Mund të të pëlqejnë edhe
 album-tab-albums = Albume
-album-tab-artists = Artistë
 album-label = ℗ { $label }
 
 # user profile page

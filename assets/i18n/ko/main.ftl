@@ -496,7 +496,6 @@ artist-filter-eps = EP
 artist-appears-on = 참여 앨범
 album-also-like = 추천 앨범
 album-tab-albums = 앨범
-album-tab-artists = 아티스트
 album-label = ℗ { $label }
 
 # user profile page

@@ -418,7 +418,6 @@ artist-filter-eps = EP
 artist-appears-on = Występuje w
 album-also-like = Może Ci się spodobać
 album-tab-albums = Albumy
-album-tab-artists = Artyści
 album-label = ℗ { $label }
 
 # user profile page
