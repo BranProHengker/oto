@@ -9,7 +9,7 @@ mod matches;
 mod server;
 mod wire;
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use gpui::{App, Context, Entity, SharedString, Task};
@@ -1199,11 +1199,7 @@ impl Listening {
                 let mut fresh = false;
                 for (wanted, found) in found.unwrap_or_default() {
                     this.note_found(&wanted, &found, here);
-                    if let Found::Here(hit) = &found
-                        && let Some(id) = &hit.track.id
-                    {
-                        // found with this account, so it needs no copy of its own
-                        this.own.insert(id.clone(), Some(hit.track.clone()));
+                    if matches!(&found, Found::Here(_)) {
                         fresh = true;
                     }
                     this.matches.record(wanted, found);
@@ -1222,28 +1218,6 @@ impl Listening {
             },
             cx,
         ));
-    }
-
-    /// `state` with this app's own copy of each track it read. When the provider's artwork is
-    /// `private`, any other track shows no cover rather than whatever url another member sent.
-    fn with_own(&self, mut state: Shared, private: bool) -> Shared {
-        let own = |carried: Carried| match carried.id.as_ref().and_then(|id| self.own.get(id)) {
-            Some(Some(copy)) => Carried {
-                track: copy.clone(),
-                ..carried
-            },
-            _ if private => Carried {
-                track: Track {
-                    cover: None,
-                    ..carried.track
-                },
-                ..carried
-            },
-            _ => carried,
-        };
-        state.track = state.track.map(own);
-        state.upcoming = state.upcoming.into_iter().map(own).collect();
-        state
     }
 
     /// Plays what `state` says, from where the session is now. Only what differs is touched, so
@@ -1335,7 +1309,7 @@ impl Listening {
             return false;
         };
         let near = !total.is_zero() && total.saturating_sub(playback.live_position()) < LATE;
-        if next.as_deref() != Some(id)
+        if next.map(String::as_str) != Some(id)
             || !near
             || !playback.wants_playing()
             || playback.is_loading()
