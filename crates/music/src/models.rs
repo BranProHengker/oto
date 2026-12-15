@@ -756,9 +756,6 @@ pub struct GenreSection {
     pub items: Vec<GenreItem>,
 }
 
-/// What one search found for every kind it looks for. Each kind keeps its own outcome, so a
-/// part the provider refused leaves the others standing.
-#[derive(Debug)]
 /// One kind of a search that landed early, handed to `MusicApi::search_with_preview`.
 #[derive(Clone, Debug)]
 pub enum SearchPart {

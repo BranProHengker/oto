@@ -21,7 +21,10 @@ use crate::engine::Fetch;
 use crate::ranged;
 use crate::stream::{Reader, Stream};
 use crate::trim;
-use crate::{Ask, Encoding, Offer, PlaybackFactory, Quality, SignInFailure, SignInProblem};
+use crate::{
+    Ask, Encoding, Offer, PlaybackConfig, PlaybackEvents, PlaybackFactory, Player, Quality,
+    SignInFailure, SignInProblem,
+};
 use anyhow::{Context as _, Result};
 use async_trait::async_trait;
 
@@ -65,10 +68,24 @@ pub(crate) const QUALITIES: &[Offer] = &[
 /// Starts the playback engine for a signed-in session.
 pub(crate) fn factory(client: SoundCloudClient) -> Arc<dyn PlaybackFactory> {
     let media = ranged::media(NAME, || client.http().clone());
-    crate::engine::factory(move |_config| SoundCloud {
-        client: client.clone(),
-        media: media.clone(),
-    })
+    Arc::new(Factory { client, media })
+}
+
+struct Factory {
+    client: SoundCloudClient,
+    media: ranged::Media,
+}
+
+impl PlaybackFactory for Factory {
+    fn start(&self, config: PlaybackConfig) -> (Box<dyn Player>, Box<dyn PlaybackEvents>) {
+        crate::engine::start(
+            SoundCloud {
+                client: self.client.clone(),
+                media: self.media.clone(),
+            },
+            config,
+        )
+    }
 }
 
 /// What the shared engine is given: how to fetch a SoundCloud track and open a decoder over it.

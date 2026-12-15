@@ -12,8 +12,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::credentials;
 use anyhow::{Context as _, Result, bail};
-use base64::crate::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use reqwest::header::HeaderName;
 use serde::{Deserialize, Serialize};
 

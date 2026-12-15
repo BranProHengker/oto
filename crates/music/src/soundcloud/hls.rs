@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use crate::hls::attributes;
 use anyhow::{Context as _, Result, bail};
-use base64::crate::engine::general_purpose::STANDARD;
 use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use reqwest::Url;
 
 /// The `METHOD` of a key that encrypts nothing.

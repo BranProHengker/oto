@@ -70,23 +70,19 @@ impl Seek for Media {
 pub struct Decoded(Inner);
 
 enum Inner {
-    Whole(rodio::Decoder<'static, Media>),
-    Trimmed(Trimmed<rodio::Decoder<'static, Media>>),
+    Whole(rodio::Decoder<Media>),
+    Trimmed(Trimmed<rodio::Decoder<Media>>),
 }
 
 impl Decoded {
     /// Every sample `decoder` yields.
-    pub fn new(decoder: rodio::Decoder<'static, Media>) -> Self {
+    pub fn new(decoder: rodio::Decoder<Media>) -> Self {
         Self(Inner::Whole(decoder))
     }
 
     /// The samples of `decoder` from `skip` on, and only the `take` that follow when it is
     /// given, as [`Trimmed`] cuts them.
-    pub fn trimmed(
-        decoder: rodio::Decoder<'static, Media>,
-        skip: Duration,
-        take: Option<Duration>,
-    ) -> Self {
+    pub fn trimmed(decoder: rodio::Decoder<Media>, skip: Duration, take: Option<Duration>) -> Self {
         Self(Inner::Trimmed(Trimmed::new(decoder, skip, take)))
     }
 
@@ -117,6 +113,54 @@ impl Decoded {
         match &mut self.0 {
             Inner::Whole(decoder) => fill(decoder, wanted, gain, samples),
             Inner::Trimmed(trimmed) => fill(trimmed, wanted, gain, samples),
+        }
+    }
+}
+
+impl Iterator for Decoded {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<f32> {
+        match &mut self.0 {
+            Inner::Whole(decoder) => decoder.next(),
+            Inner::Trimmed(trimmed) => trimmed.next(),
+        }
+    }
+}
+
+impl Source for Decoded {
+    fn current_span_len(&self) -> Option<usize> {
+        match &self.0 {
+            Inner::Whole(decoder) => decoder.current_span_len(),
+            Inner::Trimmed(trimmed) => trimmed.current_span_len(),
+        }
+    }
+
+    fn channels(&self) -> rodio::ChannelCount {
+        match &self.0 {
+            Inner::Whole(decoder) => decoder.channels(),
+            Inner::Trimmed(trimmed) => trimmed.channels(),
+        }
+    }
+
+    fn sample_rate(&self) -> rodio::SampleRate {
+        match &self.0 {
+            Inner::Whole(decoder) => decoder.sample_rate(),
+            Inner::Trimmed(trimmed) => trimmed.sample_rate(),
+        }
+    }
+
+    fn total_duration(&self) -> Option<Duration> {
+        match &self.0 {
+            Inner::Whole(decoder) => decoder.total_duration(),
+            Inner::Trimmed(trimmed) => trimmed.total_duration(),
+        }
+    }
+
+    fn try_seek(&mut self, pos: Duration) -> Result<(), SeekError> {
+        match &mut self.0 {
+            Inner::Whole(decoder) => decoder.try_seek(pos),
+            Inner::Trimmed(trimmed) => trimmed.try_seek(pos),
         }
     }
 }

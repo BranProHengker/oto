@@ -22,8 +22,8 @@ use crate::{
 };
 use anyhow::{Context as _, Result, bail};
 use async_trait::async_trait;
-use base64::crate::engine::general_purpose::STANDARD;
 use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use futures::{StreamExt as _, TryStreamExt as _};
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -397,13 +397,8 @@ impl MusicApi for SoundCloudClient {
         wire::track(&track).context("soundcloud answered without the track")
     }
 
-    async fn tracks_by_id(&self, ids: &[String]) -> Result<HashMap<String, Track>> {
-        let wanted: Vec<String> = ids
-            .iter()
-            .filter_map(|id| numeric(id).ok())
-            .map(str::to_owned)
-            .collect();
-        self.batch(&wanted).await
+    async fn track_playcount(&self, track_id: &str) -> Result<Option<u64>> {
+        Ok(self.track(track_id).await?.meta.playcount)
     }
 
     async fn report_play(&self, track_id: &str, playlist_id: Option<&str>) -> Result<()> {
@@ -624,14 +619,13 @@ impl MusicApi for SoundCloudClient {
         let cover = album.cover.as_deref().map(Arc::<str>::from);
         for (number, track) in (1..).zip(&mut tracks) {
             track.album = name.clone();
-            track.album_id = Some(album.id.clone());
+            track.album_id = Some(Arc::from(album.id.as_str()));
             track.album_artist = artists.clone();
             track.track_number = number;
             if track.cover.is_none() {
                 track.cover = cover.clone();
             }
         }
-        album.date_tracks(&mut tracks);
         Ok(AlbumDetail {
             album,
             tracks,
@@ -674,7 +668,7 @@ impl MusicApi for SoundCloudClient {
     async fn playlist_covers(&self, playlist_id: &str, wanted: usize) -> Result<Vec<String>> {
         let set = self.raw_playlist(playlist_id).await?;
         let rows = wire::rows(&set["tracks"]);
-        let full: Vec<Track> = rows.iter().filter_map(wire::track).collect();
+        let mut full: Vec<Track> = rows.iter().filter_map(wire::track).collect();
         let mut covers = crate::distinct_covers(&full, wanted);
         if covers.len() < wanted {
             let stubs: Vec<String> = rows
@@ -688,7 +682,8 @@ impl MusicApi for SoundCloudClient {
                 .iter()
                 .filter_map(|id| filled.get(id).cloned())
                 .collect();
-            covers = crate::distinct_covers(full.iter().chain(&more), wanted);
+            full.extend(more);
+            covers = crate::distinct_covers(&full, wanted);
         }
         Ok(covers)
     }
@@ -846,7 +841,6 @@ impl MusicApi for SoundCloudClient {
             sections.push(GenreSection {
                 title,
                 items: songs,
-                more: None,
             });
         }
         let name = card.name.clone();
@@ -857,13 +851,8 @@ impl MusicApi for SoundCloudClient {
         sections.push(GenreSection {
             title: "nav-playlists".to_owned(),
             items: playlists,
-            more: None,
         });
-        Ok(GenreDetail {
-            name,
-            featured: Vec::new(),
-            sections,
-        })
+        Ok(GenreDetail { name, sections })
     }
 }
 
@@ -1032,7 +1021,7 @@ impl CollectionRadio for SoundCloudClient {
             .context("cannot load the artist's tracks")?;
         let seed = tracks(&top)
             .into_iter()
-            .find_map(|track| track.provider_id().map(str::to_owned))
+            .find_map(|track| track.id)
             .context("the artist has no tracks to start a radio from")?;
         self.track_radio(&seed, None).await
     }
@@ -1092,7 +1081,7 @@ impl PlaylistOrder for SoundCloudClient {
         let listed = self.listed(rows).await?;
         let shown: Vec<Option<&str>> = listed
             .iter()
-            .map(|(_, track)| track.provider_id())
+            .map(|(_, track)| track.id.as_deref())
             .collect();
         order::confirm(&shown, seen)?;
         let steps = order::moves(seen, wanted)?;
@@ -1233,7 +1222,7 @@ impl SoundCloudClient {
         let album = wire::single(&value).context("soundcloud answered without the track")?;
         let mut track = wire::track(&value).context("soundcloud answered without the track")?;
         track.album = album.name.as_str().into();
-        track.album_id = Some(album.id.clone());
+        track.album_id = Some(Arc::from(album.id.as_str()));
         track.album_artist = album.artists.as_str().into();
         track.track_number = 1;
         Ok(AlbumDetail {
@@ -1276,7 +1265,7 @@ impl SoundCloudClient {
             .iter()
             .flat_map(wire::rows)
             .filter_map(wire::track)
-            .filter_map(|track| Some((track.provider_id()?.to_owned(), track)))
+            .filter_map(|track| Some((track.id.clone()?, track)))
             .collect();
         self.remember(&read);
         found.extend(read);
@@ -1434,7 +1423,6 @@ impl SoundCloudClient {
                 feed.sections.push(GenreSection {
                     title: title.to_owned(),
                     items,
-                    more: None,
                 });
             }
         }
@@ -1545,7 +1533,7 @@ fn card_id(item: &GenreItem) -> String {
         GenreItem::Playlist(playlist) => format!("playlist:{}", playlist.id),
         GenreItem::Album(album) => format!("album:{}", album.id),
         GenreItem::Genre(genre) => format!("genre:{}", genre.id),
-        GenreItem::Track(track) => format!("track:{}", track.provider_id().unwrap_or_default()),
+        GenreItem::Track(track) => format!("track:{}", track.id.as_deref().unwrap_or_default()),
         GenreItem::Artist(artist) => format!("artist:{}", artist.id),
     }
 }

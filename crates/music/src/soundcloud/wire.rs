@@ -147,7 +147,7 @@ pub(crate) fn track(value: &Value) -> Option<Track> {
     let released = shown(value, "release_date").or_else(|| shown(value, "display_date"));
     let album = album_title(value);
     Some(Track {
-        album_id: album.map(|_| format!("{TRACK_ALBUM}{id}")),
+        album_id: album.map(|_| Arc::from(format!("{TRACK_ALBUM}{id}"))),
         id: Some(id),
         name: text(value, "title").unwrap_or_default().to_owned(),
         playable: playable(value),
@@ -161,14 +161,15 @@ pub(crate) fn track(value: &Value) -> Option<Track> {
             .or_else(|| millis(value, "duration"))
             .unwrap_or_default(),
         explicit: publisher["explicit"].as_bool().unwrap_or(false),
-        genres: shown(value, "genre")
-            .map(|genre| vec![genre.to_owned()])
-            .unwrap_or_default(),
+        tags: shown(value, "genre")
+            .into_iter()
+            .map(str::to_owned)
+            .chain(tags(text(value, "tag_list").unwrap_or_default()))
+            .collect(),
         meta: TrackMeta {
             playcount: value["playback_count"].as_u64(),
             isrc: shown(publisher, "isrc").map(str::to_owned),
             released_year: released.and_then(|s| s.get(..4)?.parse().ok()),
-            tags: tags(text(value, "tag_list").unwrap_or_default()),
             ..TrackMeta::default()
         }
         .into(),
