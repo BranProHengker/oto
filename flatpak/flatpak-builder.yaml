@@ -87,6 +87,9 @@ modules:
       # Symlink/move cargo/config to config.toml to fix deprecation warning
       - test -f cargo/config && mv cargo/config cargo/config.toml || true
 
+      # flatpak-cargo-generator may omit or leave a dangling README.md symlink in vendored gpui
+      - test -e cargo/vendor/gpui/README.md || (rm -f cargo/vendor/gpui/README.md && touch cargo/vendor/gpui/README.md)
+
       # Build directly - Cargo will automatically use $CARGO_HOME/config
       - cargo build --offline --locked --release --package sonora
 
