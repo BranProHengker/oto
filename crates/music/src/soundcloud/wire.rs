@@ -283,7 +283,7 @@ pub(crate) fn system_playlist(value: &Value) -> Option<Playlist> {
         .filter(|prefix| !prefix.is_empty())
         .or_else(|| shown(value, "short_description"));
     Some(Playlist {
-        id: urn,
+        id: urn.to_owned(),
         name: short.or(title).unwrap_or_default().to_owned(),
         owner: kind
             .or_else(|| text(maker, "username"))
@@ -395,9 +395,13 @@ pub(crate) fn single(value: &Value) -> Option<Album> {
         cover: track.cover.as_deref().map(str::to_owned),
         cover_large: artwork(value, LARGE).or_else(|| avatar(user, LARGE)),
         release_type: ReleaseType::Single,
-        year: track.release_date.map_or(0, |date| date.year() as i32),
+        year: track.meta.released_year.unwrap_or(0),
         track_count: 1,
-        release_date: track.release_date,
+        release_date: shown(value, "release_date")
+            .or_else(|| shown(value, "display_date"))
+            .and_then(|s| s.split('T').next())
+            .unwrap_or_default()
+            .to_owned(),
         ..Album::default()
     })
 }

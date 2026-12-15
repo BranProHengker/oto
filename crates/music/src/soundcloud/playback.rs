@@ -73,7 +73,7 @@ pub(crate) fn factory(client: SoundCloudClient) -> Arc<dyn PlaybackFactory> {
 
 struct Factory {
     client: SoundCloudClient,
-    media: ranged::Media,
+    media: reqwest::Client,
 }
 
 impl PlaybackFactory for Factory {
