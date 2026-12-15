@@ -432,6 +432,27 @@ impl Session {
         self.authenticated
     }
 
+    /// The id of the signed-in account, for telling what it wrote. A guest and an offline run
+    /// have none.
+    pub fn own_id(&self) -> Option<&str> {
+        let SessionState::SignedIn(profile) = &self.state else {
+            return None;
+        };
+        let signed = !self.local_only && !self.guest() && !profile.id.is_empty();
+        signed.then_some(profile.id.as_str())
+    }
+
+    /// The id of the signed-in account's own page, on a provider that keeps a page for every
+    /// account. A guest and an offline run have none.
+    pub fn own_page(&self) -> Option<&str> {
+        let SessionState::SignedIn(profile) = &self.state else {
+            return None;
+        };
+        let kept = self.features.has::<music::features::AccountPages>();
+        let shown = !self.local_only && !self.guest() && kept;
+        (shown && !profile.id.is_empty()).then_some(profile.id.as_str())
+    }
+
     /// Whether the active session is an anonymous guest session rather than an authenticated account.
     pub fn guest(&self) -> bool {
         self.client.is_some() && !self.authenticated
@@ -829,6 +850,9 @@ impl Session {
             title: t!("login-window-title", provider = provider.name()).to_string(),
             agent: sign_in.agent.map(str::to_owned),
             script: None,
+            style: sign_in.style.map(str::to_owned),
+            shown: true,
+            sign_in: true,
         };
         match webview::Page::open(target) {
             Ok(login) => self.window = Some(login),
@@ -898,6 +922,9 @@ impl Session {
             .to_string(),
             agent: None,
             script: None,
+            style: None,
+            shown: true,
+            sign_in: true,
         };
         let opened = match webview::supported() {
             true => webview::Page::open(target),

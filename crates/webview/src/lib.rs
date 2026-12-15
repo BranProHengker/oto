@@ -66,15 +66,20 @@ pub struct Target {
     /// presents the engine's own agent.
     pub agent: Option<String>,
     /// Javascript to run in every page the window loads, before the page's own scripts. A window
-    /// with one is a scripted window and is never shown.
+    /// with one is a scripted window, which keeps the engine's own agent unless `agent` names
+    /// one.
     pub script: Option<String>,
-}
-
-impl Target {
-    /// Whether this target is a background page rather than a window the user works in.
-    pub(crate) fn scripted(&self) -> bool {
-        self.script.is_some()
-    }
+    /// CSS laid over the pages of `domain` the window shows, and over no other site's, for a
+    /// sign-in form the provider's site lays out for a wider window. Unlike `script`, it leaves
+    /// the window's agent alone.
+    pub style: Option<String>,
+    /// Whether the window is put on the screen. A sign-in or a check the user answers is; a page
+    /// that only runs its script in the background is not.
+    pub shown: bool,
+    /// Whether the window is a sign-in. A sign-in's hand-off can be skipped and leave a page of
+    /// the domain without the proof cookies, so that page is loaded again once. Every other
+    /// window has nothing to recover and is left as it is.
+    pub sign_in: bool,
 }
 
 /// One cookie as the page holds it. `domain` keeps the leading dot when the browser stored one.
@@ -184,7 +189,7 @@ impl Page {
     /// an error page of the provider's just as well. A scripted window has no hand-off to
     /// recover, and reloading would only throw away the work its script is in the middle of.
     fn retry(&mut self) {
-        if self.retried || self.target.scripted() {
+        if self.retried || !self.target.sign_in {
             return;
         }
         let Some(host) = self.window.host() else {
@@ -197,6 +202,25 @@ impl Page {
         self.retried = true;
         self.window.load(&self.target.url);
     }
+}
+
+/// The page script that lays `target`'s style over the pages of its domain, for a backend to add
+/// beside the target's own script. A style element is the one way all three engines take a style
+/// sheet, and it is in place before the page draws. `None` when the target has no style.
+pub(crate) fn styling(target: &Target) -> Option<String> {
+    let style = target.style.as_deref()?;
+    // Rust's quoting of a string is valid JavaScript for one too.
+    Some(format!(
+        "(() => {{
+  if (location.hostname !== {domain:?}) return;
+  const style = document.createElement('style');
+  style.textContent = {style:?};
+  const place = () => (document.head ?? document.documentElement).append(style);
+  if (document.documentElement) place();
+  else document.addEventListener('DOMContentLoaded', place, {{ once: true }});
+}})();",
+        domain = target.domain,
+    ))
 }
 
 /// Joins the cookies a browser would send to `domain` into a `Cookie` header value.

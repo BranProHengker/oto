@@ -7,8 +7,8 @@ use gpui::{Window, deferred, div};
 use input::{
     CloseWindow, MinimizeWindow, NavigateBack, NavigateForward, OpenAlbums, OpenArtists,
     OpenFilter, OpenHistory, OpenHome, OpenPlaylists, OpenRadio, OpenSearch, OpenSettings,
-    OpenSongs, Refresh, ShowMembers, ToggleFullscreen, ToggleLyrics, TogglePowerbar, ToggleQueue,
-    ToggleSidebar, ToggleWindowFullscreen, ZoomWindow,
+    OpenSongs, Refresh, ShowMembers, ToggleComments, ToggleFullscreen, ToggleLyrics,
+    TogglePowerbar, ToggleQueue, ToggleSidebar, ToggleWindowFullscreen, ZoomWindow,
 };
 use music::features::Playcounts;
 use router::{Destination, LibraryTab, NavigationEvent, back, forward, navigate};
@@ -1667,6 +1667,11 @@ impl Render for Root {
             }))
             .on_action(
                 cx.listener(|this, _: &ShowMembers, _, cx| this.reveal_side(SideTab::Members, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ToggleComments, _, cx| {
+                    this.show_side(SideTab::Comments, cx)
+                }),
             )
             // The ambient background sits behind everything, title bar included.
             .when(ambient && !opening, |this| this.child(self.ambient.clone()))

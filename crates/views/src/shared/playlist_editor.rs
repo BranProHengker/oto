@@ -299,11 +299,12 @@ impl PlaylistEditor {
         let current = library.playlist(&playlist.id).unwrap_or(playlist);
         let preview = self.preview(current);
         let origin = current.cover_origin.clone();
-        let removable = match self.cover {
-            CoverEdit::Keep => origin.removable(),
-            CoverEdit::Replace(_) => true,
-            CoverEdit::Remove => false,
-        };
+        let removable = !features.has::<FixedCovers>()
+            && match self.cover {
+                CoverEdit::Keep => origin.removable(),
+                CoverEdit::Replace(_) => true,
+                CoverEdit::Remove => false,
+            };
         div()
             .flex()
             .gap(theme.metrics.pad)

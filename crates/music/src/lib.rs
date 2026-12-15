@@ -5,15 +5,19 @@ pub mod artwork;
 mod audio;
 pub mod binimum;
 pub mod calendar;
+pub mod cenc;
+pub mod challenge;
 pub mod connect;
 pub mod cover;
 pub mod credentials;
+pub mod decode;
 pub mod deezer;
 pub mod drm;
 pub mod engine;
 pub mod equalizer;
 pub mod escape;
 pub mod features;
+pub mod hls;
 pub mod import;
 pub mod jellyfin;
 pub mod kugou;
@@ -34,12 +38,14 @@ pub mod plex;
 pub mod potoken;
 pub mod progress;
 pub mod radio;
+pub mod ranged;
 mod redact;
 pub mod scrobble;
 mod sink;
 pub mod smart;
 pub mod soloist;
 mod song_ref;
+pub mod soundcloud;
 mod spectrum;
 mod sponsorblock;
 pub mod spotify;
@@ -71,14 +77,16 @@ pub use lyrics::code_ai::{AiConfig, AiPreset, RateLimited};
 pub use lyrics::{
     LyricsSaveFormat, format_lyrics, titles_alike, to_enhanced_lrc, to_krc, to_standard_lrc,
 };
+pub use models::SearchPart;
 pub use models::{
     Album, AlbumCatalogue, AlbumDetail, Arrival, Artist, ArtistCatalogue, ArtistProfile, ArtistRef,
-    Contributor, CoverOrigin, CoverSize, Credit, CreditSection, Found, Genre, GenreDetail,
-    GenreItem, GenreSection, HomeFeed, ImportedPlaylist, Lyrics, LyricsAttribution, LyricsHit,
-    LyricsLane, LyricsLine, LyricsQuery, LyricsSubmitter, LyricsWord, Meta, PinOutcome, PinTarget,
-    PinTargetKind, Playlist, PlaylistDetail, RadioStation, ReleaseType, RomanizedText, SavedArtist,
-    ScanDepth, ScanReport, StationDraft, Track, TrackKey, TrackMeta, TrackTags, UpcomingRelease,
-    UserDetail, UserProfile, Voice, WritingSystem, share_text,
+    Comment, Contributor, CoverOrigin, CoverSize, Credit, CreditSection, Engagement, Fan, Fans,
+    Found, Genre, GenreDetail, GenreItem, GenreSection, HomeFeed, ImportedPlaylist, Lyrics,
+    LyricsAttribution, LyricsHit, LyricsLane, LyricsLine, LyricsQuery, LyricsSubmitter, LyricsWord,
+    Meta, Mixed, PinOutcome, PinTarget, PinTargetKind, Playlist, PlaylistDetail, Plays,
+    RadioStation, ReleaseType, RomanizedText, SavedArtist, ScanDepth, ScanReport, StationDraft,
+    Track, TrackKey, TrackMeta, TrackNotes, TrackTags, UpcomingRelease, UserDetail, UserProfile,
+    Voice, WritingSystem, share_text,
 };
 pub use output::{Server as SoundServer, missing_bridge};
 pub use redact::redact;
@@ -272,7 +280,43 @@ pub trait MusicApi: Send + Sync {
         anyhow::bail!("user profiles are not supported")
     }
 
+    /// How listeners took to the track `track_id`. A provider that counts nothing answers
+    /// nothing known.
+    async fn engagement(&self, _track_id: &str) -> Result<Engagement> {
+        Ok(Engagement::default())
+    }
+
+    /// What the page of the track `track_id` tells beyond the track: its counts, its uploader's
+    /// description and its label. A provider that keeps no description or label of the track's
+    /// own answers its counts alone.
+    async fn track_notes(&self, track_id: &str) -> Result<TrackNotes> {
+        Ok(TrackNotes {
+            engagement: self.engagement(track_id).await?,
+            ..TrackNotes::default()
+        })
+    }
+
+    /// Who played the track `track_id` the most. `None` from a provider that ranks no fans, and
+    /// for a track whose artist keeps them hidden.
+    async fn fans(&self, _track_id: &str) -> Result<Option<Fans>> {
+        Ok(None)
+    }
+
+    /// The people the listener follows who liked the track `track_id`, in the provider's order.
+    /// A provider that cannot tell answers none.
+    async fn followed_likers(&self, _track_id: &str) -> Result<Vec<Contributor>> {
+        Ok(Vec::new())
+    }
+
     async fn artist(&self, artist_id: &str) -> Result<Artist>;
+
+    /// The singles an artist uploaded on their own a page at a time, after the releases
+    /// `artist_catalogue` answered, where there are too many to read at once. The page asks for
+    /// the next one as the listener nears the end of what it shows. `None` where the catalogue
+    /// holds every release.
+    async fn artist_releases(&self, _artist_id: &str) -> Result<Option<Pages<Album>>> {
+        Ok(None)
+    }
 
     /// The rest of an artist page, fetched once `artist` has put the overview up: the whole
     /// discography and the popular tracks that only the discography can rank. `known` is the
@@ -359,6 +403,19 @@ pub trait MusicApi: Send + Sync {
     /// that keeps no cross-device history keeps the default and answers with nothing.
     async fn recently_played(&self) -> Result<Vec<Track>> {
         Ok(Vec::new())
+    }
+
+    /// The account's plays a page at a time, newest first: the newest page when `from` is
+    /// `None`, else the page a cursor of the one before it points at. A provider that reads its
+    /// whole history in one go keeps the default, which is `recently_played` with nothing after.
+    async fn recently_played_page(&self, from: Option<&str>) -> Result<Plays> {
+        match from {
+            None => Ok(Plays {
+                tracks: self.recently_played().await?,
+                ..Plays::default()
+            }),
+            Some(_) => Ok(Plays::default()),
+        }
     }
 
     async fn playlists(&self) -> Result<Vec<Playlist>>;
@@ -495,7 +552,33 @@ pub trait MusicApi: Send + Sync {
             albums,
             playlists,
             artists,
+            mixed: None,
         }
+    }
+
+    /// What [`search_all`](Self::search_all) finds, with each kind handed to `preview` as it
+    /// lands, so a quick kind shows while a slow one is still on its way. The default runs the
+    /// four searches at once, so a provider that overrides `search_all` overrides this too.
+    async fn search_with_preview(
+        &self,
+        query: &str,
+        preview: tokio::sync::mpsc::Sender<SearchPart>,
+    ) -> Found {
+        Found::streamed(
+            self.search(query),
+            self.search_albums(query),
+            self.search_playlists(query),
+            self.search_artists(query),
+            &preview,
+        )
+        .await
+    }
+
+    /// The hits a panel suggests while `query` is typed, handed to `preview` as they land like
+    /// [`search_with_preview`](Self::search_with_preview). The default searches as fully as the
+    /// search page does. A provider with a quicker search across every kind answers from that.
+    async fn suggest(&self, query: &str, preview: tokio::sync::mpsc::Sender<SearchPart>) -> Found {
+        self.search_with_preview(query, preview).await
     }
 
     async fn home(&self) -> Result<HomeFeed> {
@@ -1220,6 +1303,10 @@ pub struct WebSignIn {
     /// WebKit window); the string must match what the backend's engine would say. Backends
     /// whose default is already engine-consistent may ignore it.
     pub agent: Option<&'static str>,
+    /// A style sheet laid over the provider's own pages, for a sign-in form its site lays out
+    /// for a wider window than this one. It reaches the pages of `domain` alone, never the
+    /// account providers a sign-in passes through.
+    pub style: Option<&'static str>,
 }
 
 /// One of the libraries a self-hosted server keeps apart, which a stored account can be limited

@@ -3,7 +3,7 @@ use gpui::{AnyElement, Context, Entity, Pixels, Render, StyleRefinement, Window,
 use state::{AppSettings, Playback, Queue, SideTab, Sonora};
 use ui::{ActiveTheme as _, MIN_CONTENT, Panel, Room, Side};
 
-use crate::chrome::{Aside, Members};
+use crate::chrome::{Aside, Comments, Members};
 
 const MIN_WIDTH: Pixels = px(240.);
 const MAX_WIDTH: Pixels = px(560.);
@@ -18,6 +18,7 @@ pub(crate) struct SidebarRight {
     queue_aside: Entity<Aside>,
     lyrics_aside: Entity<Aside>,
     members: Entity<Members>,
+    comments: Entity<Comments>,
     settings: Entity<AppSettings>,
     width: Pixels,
     open: bool,
@@ -46,15 +47,16 @@ impl SidebarRight {
             cx.new(|cx| Aside::new(queue.clone(), playback.clone(), SideTab::Queue, cx));
         let lyrics_aside = cx.new(|cx| Aside::new(queue, playback, SideTab::Lyrics, cx));
         let members = cx.new(Members::new);
+        let comments = cx.new(Comments::new);
 
         let mut order = Vec::new();
         if open {
-            if primary == SideTab::Members {
-                order.push(SideTab::Members);
+            if matches!(primary, SideTab::Members | SideTab::Comments) {
+                order.push(primary);
             } else if dual {
                 if let Some(sec) = secondary
                     && sec != primary
-                    && sec != SideTab::Members
+                    && !matches!(sec, SideTab::Members | SideTab::Comments)
                 {
                     order.push(sec);
                 }
@@ -169,17 +171,18 @@ impl SidebarRight {
             return;
         }
 
-        if tab == SideTab::Members {
-            if self.open && self.order.contains(&SideTab::Members) {
+        if matches!(tab, SideTab::Members | SideTab::Comments) {
+            if self.open && self.order.contains(&tab) {
                 self.close(cx);
                 return;
             }
             if !self.open {
                 self.slides += 1;
             }
-            self.order = vec![SideTab::Members];
+            self.order = vec![tab];
             self.open = true;
             self.remember(cx);
+            self.attend(cx);
             cx.notify();
             return;
         }
@@ -204,6 +207,7 @@ impl SidebarRight {
                 _ => {}
             }
             self.remember(cx);
+            self.attend(cx);
             cx.notify();
             return;
         }
@@ -217,13 +221,15 @@ impl SidebarRight {
                 return;
             }
             self.remember(cx);
+            self.attend(cx);
             cx.notify();
             return;
         }
 
         // Tab is NOT open yet:
-        // Remove Members if switching to queue/lyrics
-        self.order.retain(|&t| t != SideTab::Members);
+        // Remove Members/Comments if switching to queue/lyrics
+        self.order
+            .retain(|&t| !matches!(t, SideTab::Members | SideTab::Comments));
 
         if self.order.is_empty() || !self.open {
             if !self.open {
@@ -293,9 +299,18 @@ impl SidebarRight {
         });
     }
 
+    fn attend(&self, cx: &mut App) {
+        let shown = self.open && self.order.contains(&SideTab::Comments);
+        Sonora::global(cx)
+            .comments
+            .clone()
+            .update(cx, |comments, cx| comments.want(shown, cx));
+    }
+
     fn render_tab(&self, tab: SideTab) -> AnyElement {
         match tab {
             SideTab::Members => self.members.clone().into_any_element(),
+            SideTab::Comments => self.comments.clone().into_any_element(),
             SideTab::Queue => self
                 .queue_aside
                 .clone()

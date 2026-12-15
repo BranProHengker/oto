@@ -2,6 +2,7 @@ mod accounts;
 mod ai;
 mod auth;
 mod client;
+mod comments;
 mod credits;
 mod genres;
 mod links;
@@ -22,8 +23,9 @@ use serde::{Deserialize, Serialize};
 use ytmusic::YtMusic;
 
 use crate::features::{
-    AiMarks, CollectionRadio, Downloads, Keeps, PlaylistArrival, PlaylistCovers, PlaylistOrder,
-    PlaylistVisibility, PublicService, Qualities, Radio, ServiceIds, SkipSegments, SongArrival,
+    AiMarks, CollectionRadio, Comments, Downloads, Keeps, PlaylistArrival, PlaylistCovers,
+    PlaylistOrder, PlaylistVisibility, PublicService, Qualities, Radio, ServiceIds, SkipSegments,
+    SongArrival,
 };
 use crate::youtube::playback::Factory;
 
@@ -343,6 +345,7 @@ fn features(client: &Arc<YouTubeClient>) -> Features {
         .with::<dyn PlaylistVisibility>(client.clone())
         .with::<dyn SkipSegments>(client.clone())
         .with::<dyn AiMarks>(Arc::new(ai::Marks::default()))
+        .with::<dyn Comments>(client.clone())
         .fact(Keeps)
         .fact(Downloads)
         .fact(Qualities(playback::QUALITIES))
@@ -454,6 +457,7 @@ impl MusicProvider for YouTubeProvider {
             domain: COOKIE_DOMAIN,
             proof: auth::PROOF,
             agent: None,
+            style: None,
         })
     }
 }

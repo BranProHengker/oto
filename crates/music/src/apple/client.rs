@@ -1573,7 +1573,17 @@ impl MusicApi for AppleClient {
                 .iter()
                 .filter_map(wire::similar_artist)
                 .collect()),
+            mixed: None,
         }
+    }
+
+    /// The one catalog request answers every kind at once, so nothing lands early.
+    async fn search_with_preview(
+        &self,
+        query: &str,
+        _preview: tokio::sync::mpsc::Sender<crate::SearchPart>,
+    ) -> Found {
+        self.search_all(query).await
     }
 
     /// A catalog song or library song, with its artists and album so both are somewhere to go.

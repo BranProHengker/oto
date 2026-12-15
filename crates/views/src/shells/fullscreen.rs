@@ -29,7 +29,7 @@ use crate::chrome::{
     Aside, BarParts, COVER_GAP, PlayerBar, SessionsButton, TitleBarOptions, Volume, jam, members,
 };
 use crate::shared::menus::{CardMenu, ItemMenu};
-use crate::shared::now_playing::track_details;
+use crate::shared::now_playing::{title_page, track_details};
 use crate::shared::rooted::Rooted;
 use crate::shared::transport::{
     COVER_FLIGHT, CoverFade, CoverRoom, ShellSwap, clock_ems, end_clock, fraction, like, moved,
@@ -756,8 +756,8 @@ impl FullscreenView {
             Some(track) => SharedString::from(track.name.clone()),
             None => t!("player-nothing-playing"),
         };
-        let album = track.and_then(|track| track.album_id.clone());
-        let opens = album.is_some();
+        let page = track.and_then(|track| title_page(track, cx));
+        let opens = page.is_some();
         let explicit = track.is_some_and(|track| track.explicit);
         let meta_bounds = self.meta_bounds.clone();
         // Both lines carry a shadow in the page colour, so they stay legible where a visualizer
@@ -839,10 +839,10 @@ impl FullscreenView {
                             .text_ellipsis()
                             .text_size(theme.text(Text::Title))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .when_some(album, |this, album| {
+                            .when_some(page, |this, page| {
                                 this.cursor_pointer()
                                     .hover(|style| style.underline())
-                                    .on_click(move |_, _, cx| open_album(&album, cx))
+                                    .on_click(move |_, _, cx| navigate(page.clone(), cx))
                             })
                             .on_mouse_down(
                                 MouseButton::Right,

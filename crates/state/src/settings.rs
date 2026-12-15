@@ -238,6 +238,8 @@ pub enum SideTab {
     Lyrics,
     /// The people in the Sonora Session or Spotify Jam the listener is in.
     Members,
+    /// The listeners' comments on the song playing, on a provider that keeps them.
+    Comments,
 }
 
 /// How romanized lyrics are aligned: word-by-word (ruby) or full line below.
@@ -411,7 +413,7 @@ impl VisualizerScreens {
             None => self.cover,
             Some(SideTab::Lyrics) => self.lyrics,
             Some(SideTab::Queue) => self.queue,
-            Some(SideTab::Members) => false,
+            Some(SideTab::Members | SideTab::Comments) => false,
         }
     }
 
@@ -420,7 +422,7 @@ impl VisualizerScreens {
             None => self.cover = shown,
             Some(SideTab::Lyrics) => self.lyrics = shown,
             Some(SideTab::Queue) => self.queue = shown,
-            Some(SideTab::Members) => {}
+            Some(SideTab::Members | SideTab::Comments) => {}
         }
     }
 }

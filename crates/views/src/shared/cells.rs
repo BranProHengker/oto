@@ -10,9 +10,10 @@ use gpui::{
     SharedString, Stateful, Task, Window, div, px, svg,
 };
 use i18n::t;
+use music::features::AccountPages;
 use music::{ArtistRef, Contributor};
 use router::{Destination, Link as _, navigate};
-use state::{Peek, Playback, Spot};
+use state::{Peek, Playback, Shelf, Sonora, Spot};
 use ui::{
     ActiveTheme as _, Artwork, Avatar, Badge, Cell, ClippedText, InlineLink, InlineLinks,
     ROW_GROUP, Tails as _, Theme, clock, tabular,
@@ -597,6 +598,17 @@ pub(crate) fn blank<F>(cell: &Cell<F>) -> AnyElement {
 /// this is measured against the centred page, not the whole content area.
 pub(crate) fn content_width(window: &Window, inset: Pixels, cx: &App) -> Pixels {
     (Chrome::page(window, cx) - inset).max(ui::MIN_CONTENT)
+}
+
+/// The page of the account `id` on `shelf`'s provider: its artist page where every account is
+/// an artist, its profile otherwise.
+pub(crate) fn account(id: impl Into<SharedString>, shelf: Shelf, cx: &App) -> Destination {
+    let id = id.into();
+    let session = Sonora::global(cx).session.read(cx);
+    match session.features_of(shelf).get::<AccountPages>().as_deref() {
+        Some(AccountPages::Artists) => Destination::Artist(id),
+        Some(AccountPages::Profiles) | None => Destination::User(id),
+    }
 }
 
 #[cfg(test)]

@@ -89,6 +89,7 @@ impl SpotifyProvider {
             .with::<dyn PlaylistVisibility>(client.clone())
             .with::<dyn IsrcLookup>(client.clone())
             .with::<dyn AiMarks>(marks)
+            .fact(crate::features::AccountPages::Profiles)
             .fact(Playcounts)
             .fact(Keeps)
             .fact(Downloads)

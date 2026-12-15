@@ -1,4 +1,5 @@
 mod aside;
+mod comments;
 mod downloads;
 pub(crate) mod jam;
 pub(crate) mod members;
@@ -21,6 +22,7 @@ pub(crate) mod tools;
 pub(crate) use aside::{
     Aside, VerseLook, code_header_line, code_verse, verse, verse_gap, verse_sizes,
 };
+pub(crate) use comments::Comments;
 pub(crate) use jam::{JamCode, JamInvite, JamJoin};
 pub(crate) use members::Members;
 pub(crate) use notice::AppNotice;
@@ -44,11 +46,22 @@ pub(crate) use toolbar::{Searchable, Tool, Toolbar, Tooled};
 use gpui::Decorations;
 use gpui::accesskit::Role;
 use gpui::prelude::*;
-use gpui::{App, Corners, Div, Edges, Entity, Global, Pixels, SharedString, Window, div};
+use gpui::{
+    App, Corners, Div, Edges, Entity, Global, Hsla, Pixels, SharedString, Window, div,
+    linear_color_stop, linear_gradient, px,
+};
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 use state::AppSettings;
 use state::{PageWidth, Sonora};
-use ui::{ActiveTheme as _, MIN_CONTENT, Room, Rounding, eyebrow};
+use ui::{ActiveTheme as _, MIN_CONTENT, Room, Rounding, VeilEdge, VeilRamp, eyebrow, veil};
+
+/// How far what passes under a floating control blurs at the foot it floats over.
+const FOOT_BLUR: Pixels = px(6.);
+/// How far towards its ground colour what passes under a floating control fades at the foot.
+const FOOT_HAZE: f32 = 0.5;
+/// How many straight pieces the eased fade at a foot is drawn in, since a gradient only runs
+/// straight between two stops.
+const HAZE_PIECES: usize = 8;
 
 /// The radius every element touching a corner of the window rounds that corner with, or `None`
 /// while the window is maximized, fullscreen or framed by the compositor, or under
@@ -206,6 +219,79 @@ impl Chrome {
 
     pub fn reserved_right(cx: &App) -> Pixels {
         Self::get(cx).reserved_right
+    }
+
+    /// How much of a sidebar's foot the player bar covers: what it covers of a page when it runs
+    /// under the sidebar, nothing while it stands as an island clear of it.
+    pub fn sidebar_bottom(cx: &App) -> Pixels {
+        let chrome = Self::get(cx);
+        match chrome.island_clear {
+            true => Pixels::ZERO,
+            false => chrome.player_bottom,
+        }
+    }
+
+    /// The band `band` tall at the foot of a surface that controls float over, the island over the
+    /// sheet or the comment field over its list. What scrolls under it blurs and fades part of the
+    /// way into the surface's `ground` colour towards the foot, both easing in and out, so it passes
+    /// behind the controls rather than through them. A see-through window only blurs, since the
+    /// colour laid over the surface's own fill would darken the foot into a shadow. The bottom
+    /// `guard` of it takes no hover or click, so nothing lights up around what floats there, though
+    /// what is under it still scrolls.
+    pub(crate) fn foot_fade(
+        band: Pixels,
+        guard: Pixels,
+        ground: Hsla,
+        window: &Window,
+        cx: &App,
+    ) -> Div {
+        let theme = cx.theme();
+        let edges: Vec<Pixels> = (0..=HAZE_PIECES)
+            .map(|piece| ui::snapped(band * (piece as f32 / HAZE_PIECES as f32), window))
+            .collect();
+        let haze = |at: usize| {
+            ground.opacity(FOOT_HAZE * VeilRamp::Gentle.at(at as f32 / HAZE_PIECES as f32))
+        };
+        div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .h(band)
+            .child(veil(
+                VeilEdge::Bottom,
+                VeilRamp::Gentle,
+                band,
+                FOOT_BLUR,
+                ground,
+                Corners::default(),
+                window,
+            ))
+            .when(!theme.transparent, |this| {
+                this.child(div().absolute().inset_0().flex().flex_col().children(
+                    (0..HAZE_PIECES).map(|piece| {
+                        div()
+                            .flex_none()
+                            .w_full()
+                            .h(edges[piece + 1] - edges[piece])
+                            .bg(linear_gradient(
+                                180.,
+                                linear_color_stop(haze(piece), 0.),
+                                linear_color_stop(haze(piece + 1), 1.),
+                            ))
+                    }),
+                ))
+            })
+            .child(
+                div()
+                    .id("foot-guard")
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom_0()
+                    .h(guard)
+                    .block_mouse_except_scroll(),
+            )
     }
 
     /// How round each corner of the sheet the page lies on is. A corner rounds where it meets

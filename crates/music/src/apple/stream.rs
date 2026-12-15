@@ -13,7 +13,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::apple::auth::{self, AGENT};
 use crate::apple::client::AppleClient;
-use crate::apple::progressive::Media;
+use crate::cenc::Media;
+use crate::hls::attributes;
+
+/// What the track's log lines and its decrypt thread are named.
+const NAME: &str = "apple";
 use crate::vault::{Recording, Shelf};
 use crate::{Encoding, Offer, Quality};
 use widevine::{self, Cdm};
@@ -158,8 +162,8 @@ pub async fn prepare(
                 None => Recording::through(response),
             };
             let media = match resolved.key.is_some() {
-                true => Media::pulling(source, total),
-                false => Media::plain(source, total).await?,
+                true => Media::pulling(NAME, source, total),
+                false => Media::plain(NAME, source, total).await?,
             };
             (media, resolved)
         }
@@ -229,11 +233,13 @@ async fn recall(shelf: &Shelf, adam_id: &str, variant: &str) -> Option<(Media, R
     let media = match key.is_some() {
         true => {
             log::info!("apple: {adam_id} comes from the vault and is licensed again");
-            Media::pulling(kept.source, Some(kept.length))
+            Media::pulling(NAME, kept.source, Some(kept.length))
         }
         false => {
             log::info!("apple: {adam_id} comes from the vault");
-            Media::plain(kept.source, Some(kept.length)).await.ok()?
+            Media::plain(NAME, kept.source, Some(kept.length))
+                .await
+                .ok()?
         }
     };
     let resolved = Resolved {
@@ -485,31 +491,6 @@ fn parse_playlist(playlist: &str, base: &str) -> Option<(String, String)> {
     Some((absolute(&map?, base), key?))
 }
 
-/// The `NAME=VALUE` pairs of an HLS tag, with quoted values unwrapped. A comma inside quotes
-/// belongs to the value.
-fn attributes(line: &str) -> Vec<(String, String)> {
-    let mut found = Vec::new();
-    let mut rest = line;
-    while !rest.is_empty() {
-        let Some((name, tail)) = rest.split_once('=') else {
-            break;
-        };
-        let (value, tail) = match tail.strip_prefix('"') {
-            Some(quoted) => match quoted.split_once('"') {
-                Some((value, tail)) => (value, tail.strip_prefix(',').unwrap_or(tail)),
-                None => (quoted, ""),
-            },
-            None => match tail.split_once(',') {
-                Some((value, tail)) => (value, tail),
-                None => (tail, ""),
-            },
-        };
-        found.push((name.trim().to_owned(), value.to_owned()));
-        rest = tail;
-    }
-    found
-}
-
 /// Resolves a playlist-relative url against the playlist's own.
 fn absolute(url: &str, base: &str) -> String {
     if url.starts_with("http://") || url.starts_with("https://") {
@@ -656,19 +637,6 @@ audio.mp4
     #[test]
     fn a_fairplay_playlist_is_refused() {
         assert_eq!(parse_playlist(FAIRPLAY, "https://x/y/playlist.m3u8"), None);
-    }
-
-    #[test]
-    fn a_quoted_value_keeps_its_commas() {
-        let read = attributes(r#"METHOD=SAMPLE-AES-CTR,URI="data:text/plain;base64,AA==",N=1"#);
-        assert_eq!(
-            read,
-            vec![
-                ("METHOD".to_owned(), "SAMPLE-AES-CTR".to_owned()),
-                ("URI".to_owned(), "data:text/plain;base64,AA==".to_owned()),
-                ("N".to_owned(), "1".to_owned()),
-            ]
-        );
     }
 
     #[test]

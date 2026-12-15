@@ -528,8 +528,8 @@ impl Aside {
     pub(crate) fn scrollbar_active(&self, cx: &App) -> bool {
         match self.tab {
             SideTab::Lyrics => self.verse_bar.read(cx).hovered(),
-            // the members are never drawn here, but by `Members`
-            SideTab::Members => false,
+            // the members and comments are never drawn here, but by `Members` and `Comments`
+            SideTab::Members | SideTab::Comments => false,
             SideTab::Queue => self.scrollbar.read(cx).hovered(),
         }
     }
@@ -1346,6 +1346,7 @@ impl Aside {
                         SideTab::Queue => t!("queue-title"),
                         SideTab::Lyrics => t!("lyrics-title"),
                         SideTab::Members => t!("members-title"),
+                        SideTab::Comments => t!("comments-title"),
                     },
                     cx,
                 ))
@@ -3061,6 +3062,7 @@ impl Render for Aside {
                 SideTab::Queue => t!("queue-title"),
                 SideTab::Lyrics => t!("lyrics-title"),
                 SideTab::Members => t!("members-title"),
+                SideTab::Comments => t!("comments-title"),
             })
             .flex()
             .flex_col()

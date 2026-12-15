@@ -10,13 +10,14 @@ use ytmusic::YtMusic;
 
 use crate::cover::{self, CoverLimits};
 use crate::features::{
-    CollectionRadio, PlaylistCovers, PlaylistOrder, PlaylistVisibility, Radio, SkipSegments,
+    CollectionRadio, Comments, PlaylistCovers, PlaylistOrder, PlaylistVisibility, Radio,
+    SkipSegments,
 };
-use crate::youtube::{genres, radio, subscriptions, wire};
+use crate::youtube::{comments, genres, radio, subscriptions, wire};
 use crate::{
-    Album, AlbumCatalogue, AlbumDetail, Artist, ArtistCatalogue, ArtistProfile, Feed, Genre,
-    GenreDetail, HomeFeed, MediaKind, MusicApi, Playlist, PlaylistDetail, RadioSeed, SUGGESTIONS,
-    SavedArtist, SkipSegment, SponsorBlock, Track, UserProfile, escape,
+    Album, AlbumCatalogue, AlbumDetail, Artist, ArtistCatalogue, ArtistProfile, Comment, Feed,
+    Genre, GenreDetail, HomeFeed, MediaKind, MusicApi, Pages, Playlist, PlaylistDetail, RadioSeed,
+    SUGGESTIONS, SavedArtist, SkipSegment, SponsorBlock, Track, UserProfile, escape,
 };
 
 const PORTRAIT_LIMIT: usize = 24;
@@ -487,6 +488,22 @@ impl MusicApi for YouTubeClient {
     /// The first cover on the category's own page, since the category buttons carry only a colour.
     async fn genre_cover(&self, genre_id: &str) -> Result<Option<String>> {
         Ok(genres::genre(&self.api, genre_id).await?.cover())
+    }
+}
+
+#[async_trait]
+impl Comments for YouTubeClient {
+    async fn comments(&self, track: &Track) -> Result<Pages<Comment>> {
+        let id = track.id.as_deref().context("the track has no youtube id")?;
+        comments::comments(self.api.clone(), id.to_owned()).await
+    }
+
+    async fn comment_replies(&self, track_id: &str, thread: &str) -> Result<Pages<Comment>> {
+        Ok(comments::replies(
+            self.api.clone(),
+            track_id.to_owned(),
+            thread.to_owned(),
+        ))
     }
 }
 

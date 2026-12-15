@@ -11,7 +11,7 @@ use gpui::{
 };
 use gpui::{Div, Window, deferred, div, px, rems};
 use i18n::t;
-use input::{ShowMembers, ToggleFullscreen, ToggleLyrics, ToggleQueue};
+use input::{ShowMembers, ToggleComments, ToggleFullscreen, ToggleLyrics, ToggleQueue};
 use state::{AppSettings, Playback, PlayerBarLayout, Queue, SideTab, Sonora};
 use ui::{Artwork, Button, Flight, Pinnable, Popup, Room, Scrollbar, ScrubberState, Sprung};
 
@@ -142,11 +142,13 @@ impl PlayerBar {
         let library = Sonora::global(cx).library.clone();
         let settings = Sonora::global(cx).settings.clone();
         let devices = Sonora::global(cx).devices.clone();
+        let comments = Sonora::global(cx).comments.clone();
         cx.observe(&playback, |_, _, cx| cx.notify()).detach();
         cx.observe(&devices, |_, _, cx| cx.notify()).detach();
         cx.observe(&queue, |_, _, cx| cx.notify()).detach();
         cx.observe(&library, |_, _, cx| cx.notify()).detach();
         cx.observe(&settings, |_, _, cx| cx.notify()).detach();
+        cx.observe(&comments, |_, _, cx| cx.notify()).detach();
         cx.observe_global::<ShellSwap>(|_, cx| cx.notify()).detach();
         cx.observe_global::<CoverRoom>(|_, cx| cx.notify()).detach();
 
@@ -278,16 +280,26 @@ impl PlayerBar {
                         SideTab::Queue => Box::new(ToggleQueue),
                         SideTab::Lyrics => Box::new(ToggleLyrics),
                         SideTab::Members => Box::new(ShowMembers),
+                        SideTab::Comments => Box::new(ToggleComments),
                     };
                     window.dispatch_action(action, cx);
                 })
         };
 
+        let comments = Sonora::global(cx).comments.read(cx).available(cx);
         div()
             .flex()
             .flex_none()
             .items_center()
             .gap_1()
+            .when(comments, |this| {
+                this.child(button(
+                    "player-comments",
+                    "icons/message-circle.svg",
+                    "comments-title",
+                    SideTab::Comments,
+                ))
+            })
             .when(lyrics, |this| {
                 this.child(button(
                     "player-lyrics",
@@ -580,7 +592,10 @@ impl PlayerBar {
     /// How many panel buttons the bar shows, none while the window has no room for the panel.
     fn panel_buttons(window: &Window, cx: &App) -> usize {
         match SidebarRight::available(window) {
-            true => 1 + usize::from(Sonora::global(cx).settings.read(cx).lyrics_enabled()),
+            true => {
+                1 + usize::from(Sonora::global(cx).settings.read(cx).lyrics_enabled())
+                    + usize::from(Sonora::global(cx).comments.read(cx).available(cx))
+            }
             false => 0,
         }
     }

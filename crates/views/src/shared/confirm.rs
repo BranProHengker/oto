@@ -18,6 +18,8 @@ pub(crate) enum Kind {
     Downloads,
     /// An equalizer profile, by its stored name.
     EqualizerProfile(SharedString),
+    /// A comment the listener wrote, which goes for everyone.
+    Comment,
 }
 
 impl Kind {
@@ -28,6 +30,7 @@ impl Kind {
             Self::Soloist => t!("confirm-remove-soloist-title"),
             Self::Downloads => t!("confirm-remove-downloads-title"),
             Self::EqualizerProfile(_) => t!("equalizer-delete"),
+            Self::Comment => t!("confirm-delete-comment-title"),
         }
     }
 
@@ -41,6 +44,7 @@ impl Kind {
                 let name = equalizer_profile_label(name);
                 t!("equalizer-delete-confirm", name = &name)
             }
+            Self::Comment => t!("confirm-delete-comment"),
         }
     }
 
@@ -49,7 +53,9 @@ impl Kind {
             Self::Widevine => t!("settings-widevine-uninstall"),
             Self::Soloist => t!("settings-soloist-remove"),
             Self::Downloads => t!("settings-downloads-remove"),
-            Self::DeleteTrackFiles(_) | Self::EqualizerProfile(_) => t!("common-delete"),
+            Self::DeleteTrackFiles(_) | Self::EqualizerProfile(_) | Self::Comment => {
+                t!("common-delete")
+            }
         }
     }
 }

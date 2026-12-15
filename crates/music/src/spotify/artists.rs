@@ -154,6 +154,7 @@ pub(crate) async fn releases_since(
                     .filter_map(|uri| known.get(uri).cloned())
                     .collect(),
                 top_tracks: Vec::new(),
+                ..Default::default()
             };
             Ok((catalogue, feed.older))
         })

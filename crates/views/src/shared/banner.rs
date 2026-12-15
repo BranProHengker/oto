@@ -4,6 +4,7 @@ use gpui::{
     linear_gradient, px, relative,
 };
 
+use music::features::BannerShape;
 use ui::ActiveTheme as _;
 use ui::{Artwork, contrast, effects};
 
@@ -13,9 +14,12 @@ use crate::chrome::Chrome;
 /// It is the same with any banner and while the page loads, so covers stand at one height on
 /// every page.
 const RISE: f32 = 0.6;
-/// The aspect the banner picture is drawn at. Spotify's banners are this wide, and the box is
-/// a little wider still, so the picture loses a strip at its top and bottom but never its sides.
-const USUAL_ASPECT: f32 = 2.33;
+/// How much of a picture wider than the box fades into the wash of its colours at its foot, as a
+/// share of its height, so its bottom edge never shows.
+const FOOT: f32 = 0.3;
+/// The aspect of the banner box at the width it fills, for deciding whether a banner picture
+/// is wider than its box.
+const BOX_ASPECT: f32 = 2.7;
 /// How much of what the banner box cannot show is cut off above rather than below. Banners keep
 /// their subject a little above the middle.
 const ANCHOR: f32 = 0.35;
@@ -94,6 +98,7 @@ struct Picture {
     /// The size the washed picture is decoded at, when the banner is washed.
     washed: Option<Pixels>,
     preview: Option<String>,
+    shape: BannerShape,
 }
 
 impl Banner {
@@ -102,6 +107,7 @@ impl Banner {
             url,
             washed: None,
             preview: None,
+            shape: BannerShape::USUAL,
         };
         Self::of(Source::Picture(picture), span, height, hero)
     }
@@ -110,6 +116,17 @@ impl Banner {
     /// picture. It draws nothing while blurs are off, as a washed one does.
     pub(crate) fn accent(span: Pixels, height: Pixels, hero: Pixels) -> Self {
         Self::of(Source::Accent, span, height, hero)
+    }
+
+    /// The shape the picture is drawn at, Spotify's unless the provider says otherwise. Spotify's
+    /// are a little narrower than the box, so they lose a strip at their top and bottom but
+    /// never their sides. A picture wider than the box keeps its whole width and ends in the
+    /// wash of its colours below it.
+    pub(crate) fn shape(mut self, shape: BannerShape) -> Self {
+        if let Source::Picture(picture) = &mut self.source {
+            picture.shape = shape;
+        }
+        self
     }
 
     fn of(source: Source, span: Pixels, height: Pixels, hero: Pixels) -> Self {
@@ -246,24 +263,40 @@ impl Picture {
             url,
             washed,
             preview,
+            shape,
         } = self;
         let wash = washed.map(|_| WASH);
+        let aspect = match wash {
+            Some(_) => BannerShape::USUAL.aspect(),
+            None => shape.aspect(),
+        };
+        let whole = aspect > BOX_ASPECT;
         // Every copy reaches past the box by twice the widest blur, so no blur pulls in the
         // transparent edge, and they all share one geometry so they line up.
         let bleed = wash.unwrap_or(BLURS[BLURS.len() - 1].1) * 2.;
-        let natural = width / USUAL_ASPECT;
+        let natural = width / aspect;
         let tall = match wash {
             Some(_) => natural,
             None => natural.min(height * OVERFLOW),
-        }
-        .max(height);
-        let across = (tall * USUAL_ASPECT).min(width);
+        };
+        // a picture wider than the box would have to lose its sides to cover it, so it keeps its
+        // shape and ends in the wash below it instead
+        let tall = match whole {
+            true => tall,
+            false => tall.max(height),
+        };
+        let across = (tall * aspect).min(width);
         // The fade grows from nothing with the room either side, so a page whose width sits near
         // the point where the picture stops filling it does not flick the fade on and off.
         let side = bleed + ((width - across) / 2.).min(across * SIDE_FADE);
         let lifted = (tall - height).max(Pixels::ZERO) * ANCHOR;
+        // The picture reaches `bleed` past the box either side. A whole picture grows by as much
+        // in height, so it keeps its shape, and stands centred on the part that shows.
         let drawn = across + bleed * 2.;
-        let high = tall + bleed * 2.;
+        let (high, over) = match whole {
+            true => (drawn / aspect, (drawn / aspect - tall) / 2.),
+            false => (tall + bleed * 2., bleed),
+        };
         let picture = |top: Pixels| {
             Artwork::new(Some(url.clone()))
                 .size(drawn)
@@ -272,8 +305,11 @@ impl Picture {
                 .absolute()
                 .left(relative(0.5))
                 .ml(-(drawn / 2.))
-                .top(-top - lifted - bleed)
+                .top(-top - lifted - over)
                 .fade_sides(side, side)
+                .when(whole, |art| {
+                    art.fade_edges(Pixels::ZERO, over + tall * FOOT)
+                })
         };
         if let Some(sample) = washed {
             // The wash is a square copy at the hero cover's decode, centred and cropped to the

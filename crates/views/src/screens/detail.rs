@@ -10,7 +10,7 @@ use std::rc::Rc;
 use i18n::t;
 use music::features::PlaylistArrival;
 use music::{Album, AlbumDetail, Arrival, Playlist, ReleaseType, Track};
-use router::{Destination, navigate};
+use router::navigate;
 use state::{
     AppSettings, Collection, Detail, DownloadsChanged, LibraryEvent, Origin, Outcome, Playback,
     Progress, Reorder, Shelf, Sonora, Toasts,
@@ -32,6 +32,7 @@ use crate::chrome::{Chrome, Searchable, Tool, Toolbar, Tooled};
 use crate::shared::album_grid::CardGrid;
 use crate::shared::blend::Joined;
 use crate::shared::cards;
+use crate::shared::cells;
 use crate::shared::cover_viewer::CoverViewer;
 use crate::shared::hero::{
     ACTION_GAP, HeroMetaStrip, HeroPlayButton, PageHero, copyright_notices, release_date_label,
@@ -481,6 +482,11 @@ impl DetailView {
             ));
         }
         if let Some(owner) = owner {
+            let shelf = self
+                .detail
+                .read(cx)
+                .id()
+                .map_or(Shelf::Streaming, Shelf::of);
             strip = strip.item(
                 InlineLinks::new(
                     SharedString::new_static("detail-owner"),
@@ -488,7 +494,7 @@ impl DetailView {
                     owner.name,
                     muted,
                 )
-                .on_click(|id, cx| navigate(Destination::User(id), cx))
+                .on_click(move |id, cx| navigate(cells::account(id, shelf, cx), cx))
                 .truncate(),
             );
         }

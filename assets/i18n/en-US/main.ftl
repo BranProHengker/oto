@@ -1100,8 +1100,8 @@ settings-sleep-off = Off
 settings-sleep-end-of-track = End of track
 settings-sleep-minutes = { $count } mins
 settings-widevine = Widevine module
-settings-widevine-detail = Apple Music tracks are encrypted and need Google's Widevine module. Sonora uses one it downloaded from Google with your consent, or else the copy a browser here already has.
-settings-widevine-none = Apple Music tracks are encrypted and need Google's Widevine module. No browser here has one, so Sonora can download it from Google with your consent.
+settings-widevine-detail = Apple Music tracks and label releases on SoundCloud are encrypted and need Google's Widevine module. Sonora uses one it downloaded from Google with your consent, or else the copy a browser here already has.
+settings-widevine-none = Apple Music tracks and label releases on SoundCloud are encrypted and need Google's Widevine module. No browser here has one, so Sonora can download it from Google with your consent.
 settings-widevine-looking = Looking…
 settings-widevine-asking = Waiting for your answer
 settings-widevine-fetching = Downloading…
@@ -1113,7 +1113,7 @@ settings-widevine-configured = Set by the environment
 settings-widevine-fetch = Download
 settings-widevine-uninstall = Uninstall
 confirm-uninstall-widevine-title = Uninstall the Widevine module?
-confirm-uninstall-widevine = Sonora deletes the copy it downloaded from Google. Apple Music tracks stop playing until it is downloaded again.
+confirm-uninstall-widevine = Sonora deletes the copy it downloaded from Google. Apple Music tracks and label releases on SoundCloud stop playing until it is downloaded again.
 settings-soloist = Use Soloist
 settings-soloist-detail = Soloist is the player Spotify publishes itself. It plays on accounts the built-in player is refused on, and in lossless. It needs Spotify Premium and an API key of your own.
 settings-soloist-on-detail = Spotify plays through Soloist, which sends sound straight to the system output. The equalizer, the visualizer and the output settings only reach local files, and Oto leaves the Spotify Connect device list to Soloist.
@@ -1162,8 +1162,8 @@ soloist-problem-pairing = Pairing failed
 confirm-remove-downloads-title = Remove all downloads?
 confirm-remove-downloads = Every song you downloaded is deleted from this computer, from every service. They stream again until you download them once more.
 widevine-prompt-title = Widevine module
-widevine-prompt-wanted = Apple Music tracks are encrypted and need Google's Widevine module. No browser on this computer has one. Sonora can download it from Google's servers, the same file Chrome installs, and keep it in its own folder.
-widevine-prompt-replace = Apple Music tracks are encrypted and need Google's Widevine module. A browser on this computer has one, and Sonora can download Google's own copy to use instead, the same file Chrome installs, kept in its own folder.
+widevine-prompt-wanted = Apple Music tracks and label releases on SoundCloud are encrypted and need Google's Widevine module. No browser on this computer has one. Sonora can download it from Google's servers, the same file Chrome installs, and keep it in its own folder.
+widevine-prompt-replace = Apple Music tracks and label releases on SoundCloud are encrypted and need Google's Widevine module. A browser on this computer has one, and Sonora can download Google's own copy to use instead, the same file Chrome installs, kept in its own folder.
 widevine-prompt-downloading = Downloading…
 widevine-prompt-terms = Version { $version } is downloaded. Installing it means accepting Google's terms for the module:
 widevine-prompt-installing = Installing…
@@ -1667,7 +1667,7 @@ requirement-audio-bridge = { $server ->
 requirement-audio-output-title = No sound output
 requirement-audio-output = Sonora could not open your audio device, so nothing you play is heard. Check that a device is connected and not held by another app.
 requirement-web-engine-title = Browser sign-in is unavailable
-requirement-web-engine = Install webkit2gtk-4.1 to sign in to YouTube Music, Deezer or Apple Music in a browser window. Until then, paste your cookies instead.
+requirement-web-engine = Install webkit2gtk-4.1 to sign in to YouTube Music, Deezer, Apple Music or SoundCloud in a browser window. Until then, paste your cookies instead.
 requirement-help = What to install
 settings-check-updates = Check for updates
 settings-check-updates-detail = Ask GitHub at startup and every few hours whether a newer version is out. Oto installs it itself unless a package manager keeps it up to date, in which case it points you at what changed
@@ -2162,3 +2162,106 @@ toast-session-lookup-failed = { $name } could not be looked for on this service.
 toast-session-clean-only = Only a clean copy of { $name } is on this service, so that is the one playing here.
 toast-session-track-failed = { $name } will not play here. The Session stays on it, and playback picks up with the next song.
 toast-session-unsupported = This Session's members listen on different services. Update Oto to join it.
+
+# soundcloud & comments
+account-view = View account
+menu-repost = Repost
+menu-unrepost = Remove repost
+confirm-delete-comment-title = Delete this comment?
+confirm-delete-comment = It goes from the song for everyone, and this cannot be undone.
+challenge-window-title = Show { $provider } you are not a robot
+artist-playlists = Playlists
+song-description = Description
+song-fans = Fans
+song-fans-boards = Fans board
+song-fans-top = Top
+song-fans-first = First
+song-fans-top-caption = Played it the most
+song-fans-first-caption = Played it the most in its first { $days ->
+    [one] day
+   *[other] { $days } days
+}
+song-fan-plays = { $count ->
+    [one] { $shown } play
+   *[other] { $shown } plays
+}
+comments-title = Comments
+comments-nothing = Play something to read what listeners say about it
+comments-unsupported = This song's service keeps no comments
+comments-failed = Could not load the comments
+comments-empty = Nobody has commented on this song yet
+comments-closed = Comments are turned off for this song
+comments-loading = Loading more comments…
+comments-row = { $name }: { $text }
+comments-row-at = { $name } at { $time }: { $text }
+comments-play-from = Play from { $time }
+comments-reply = Reply
+comments-delete = Delete
+comments-artist = Artist
+comments-liked-by = Liked by { $name }
+comments-replies = { $count ->
+    [one] { $count } reply
+   *[other] { $count } replies
+}
+comments-replies-hide = Hide replies
+comments-replies-more = More replies
+comments-loading-replies = Loading replies…
+comments-like = Like
+comments-unlike = Remove like
+comments-likes = { $count ->
+    [one] { $count } like
+   *[other] { $count } likes
+}
+comments-count = { $count ->
+    [one] { $count } comment
+   *[other] { $count } comments
+}
+comments-reposts = { $count ->
+    [one] { $count } repost
+   *[other] { $count } reposts
+}
+comments-repost = Repost
+comments-unrepost = Remove repost
+comments-count-thousands = { $value }K
+comments-count-millions = { $value }M
+comments-write-hint = Write a comment
+comments-reply-hint = Write a reply
+comments-replying = Replying to { $name }
+comments-reply-cancel = Cancel the reply
+comments-send = Send
+comments-post-failed = Could not post the comment
+comments-age-minutes = { $count ->
+    [one] A minute ago
+   *[other] { $count } minutes ago
+}
+comments-age-hours = { $count ->
+    [one] An hour ago
+   *[other] { $count } hours ago
+}
+comments-age-days = { $count ->
+    [one] A day ago
+   *[other] { $count } days ago
+}
+comments-age-weeks = { $count ->
+    [one] A week ago
+   *[other] { $count } weeks ago
+}
+comments-age-months = { $count ->
+    [one] A month ago
+   *[other] { $count } months ago
+}
+comments-age-years = { $count ->
+    [one] A year ago
+   *[other] { $count } years ago
+}
+comments-read-more = Read more
+likers-one = Liked by { $first }
+likers-two = Liked by { $first } and { $second }
+likers-more = Liked by { $first }, { $second } and { $others ->
+    [one] one more you follow
+   *[other] { $others } more you follow
+}
+toast-reposted = Reposted to your followers
+toast-repost-removed = Repost removed
+toast-repost-failed = Could not change the repost
+toast-comment-delete-failed = Could not delete the comment
