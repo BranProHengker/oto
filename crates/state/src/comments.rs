@@ -661,7 +661,7 @@ impl Comments {
         let read = self
             .io
             .spawn(async move { comments.timed_comments(&listed).await });
-        let held = track.clone();
+        let held = track.to_owned();
         self.pinning = Some(cx.spawn(async move |this, cx| {
             let pinned = join(read).await;
             this.update(cx, |this, cx| {
