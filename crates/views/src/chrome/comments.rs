@@ -11,7 +11,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use gpui::accesskit::Role;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Bounds, Context, Corners, Entity, EventEmitter, Focusable as _, FontWeight,
+    AnyElement, App, Bounds, Context, Entity, EventEmitter, Focusable as _, FontWeight,
     ListAlignment, ListOffset, ListState, Pixels, Render, SharedString, SpringConfig,
     StyleRefinement, StyledText, Window, canvas, div, list, px, svg,
 };
@@ -809,7 +809,7 @@ impl CommentList {
         let sonora = Sonora::global(cx);
         let thread = sonora.comments.read(cx);
         // a commenter's page opens where the provider keeps one for every account
-        let pages = thread.track().map(Shelf::of_track).filter(|shelf| {
+        let pages = thread.track().map(Shelf::of).filter(|shelf| {
             let session = sonora.session.read(cx);
             session.features_of(*shelf).has::<AccountPages>()
         });
