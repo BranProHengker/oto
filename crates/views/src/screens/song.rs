@@ -813,8 +813,7 @@ impl SongView {
                                     .gap_3()
                                     .min_w_0()
                                     .child(
-                                        Label::new(caption)
-                                            .spoken("song-fans-caption")
+                                        ui::spoken("song-fans-caption", caption)
                                             .min_w_0()
                                             .truncate()
                                             .px(theme.metrics.pad)

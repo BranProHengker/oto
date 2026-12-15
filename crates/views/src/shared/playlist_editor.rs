@@ -4,7 +4,7 @@ use gpui::{
     Window, div,
 };
 use i18n::t;
-use music::features::PlaylistCovers;
+use music::features::{FixedCovers, PlaylistCovers};
 use music::{CoverOrigin, Playlist};
 use state::{Addition, CoverEdit, Leaving, Outcome, Shelf, Sonora, Toasts, cover_problem};
 use ui::{ActiveTheme as _, Artwork, Button, Modal, PinKind, TabBar};
@@ -290,11 +290,11 @@ impl PlaylistEditor {
 
     fn details(&self, playlist: &Playlist, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.theme();
-        let covers = Sonora::global(cx)
+        let features = Sonora::global(cx)
             .session
             .read(cx)
-            .features_of(Shelf::of(&playlist.id))
-            .has::<dyn PlaylistCovers>();
+            .features_of(Shelf::of(&playlist.id));
+        let covers = features.has::<dyn PlaylistCovers>();
         let library = Sonora::global(cx).library.read(cx);
         let current = library.playlist(&playlist.id).unwrap_or(playlist);
         let preview = self.preview(current);

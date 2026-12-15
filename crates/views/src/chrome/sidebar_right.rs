@@ -1,5 +1,5 @@
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, Entity, Pixels, Render, StyleRefinement, Window, div, px};
+use gpui::{AnyElement, App, Context, Entity, Pixels, Render, StyleRefinement, Window, div, px};
 use state::{AppSettings, Playback, Queue, SideTab, Sonora};
 use ui::{ActiveTheme as _, MIN_CONTENT, Panel, Room, Side};
 

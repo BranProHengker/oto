@@ -42,7 +42,7 @@ use crate::shared::stage::Stage;
 use crate::shared::tracks::{
     PlaybackStatus, TrackField, TrackSource, Tracks, drop_picked, playback_status, playlist_columns,
 };
-use crate::shared::{cells, countdown, page};
+use crate::shared::{countdown, page};
 
 const PINNED: [&str; 3] = ["cover", "title", "name"];
 

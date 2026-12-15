@@ -11,8 +11,7 @@ use input::WORKSPACE_CONTEXT;
 use state::{AppSettings, Playback, Queue, SideTab, Sonora};
 use ui::{
     Activate, ActiveTheme as _, Deselect, Entrance, PageDown, PageUp, Remove, SelectAllRows,
-    SelectFirst, SelectLast, SelectNext, SelectPrevious, Sprung, Veiled as _, shown_listing,
-    veiled,
+    SelectFirst, SelectLast, SelectNext, SelectPrevious, Sprung, entering, shown_listing, veiled,
 };
 
 use crate::chrome::{

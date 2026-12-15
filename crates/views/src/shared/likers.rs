@@ -8,7 +8,7 @@ use i18n::t;
 use music::Contributor;
 use router::Link as _;
 use state::Shelf;
-use ui::{ActiveTheme as _, Label, Perch, Text, Tipped as _};
+use ui::{ActiveTheme as _, Perch, Text, Tipped as _};
 
 use crate::chrome::jam;
 use crate::shared::cells;
@@ -77,8 +77,7 @@ pub(crate) fn liked_by(
             .child(div().flex().flex_none().items_center().children(faces))
             .child(
                 // a narrow panel wraps the line rather than cut off how many others liked it
-                Label::new(text)
-                    .spoken(SharedString::from(format!("{id}-names")))
+                ui::spoken(SharedString::from(format!("{id}-names")), text)
                     .min_w_0()
                     .line_clamp(LINES)
                     .text_size(theme.text(Text::Small))

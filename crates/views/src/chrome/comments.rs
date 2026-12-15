@@ -21,9 +21,8 @@ use music::features::AccountPages;
 use router::{Destination, Link as _};
 use state::{CommentsState, Playback, Shelf, Sonora};
 use ui::{
-    ActiveTheme as _, Button, Dismiss, FORM_CONTEXT, FocusAfterFrame as _, Glass as _,
-    Glowing as _, Input, Label, Perch, Scrollbar, Scroller, Skeleton, Sprung, Submit, Text,
-    Tipped as _, clock, ease_out_cubic, snapped, tabular,
+    ActiveTheme as _, Button, Dismiss, FORM_CONTEXT, Glowing as _, Input, Perch, Scrollbar,
+    Scroller, Skeleton, Sprung, Submit, Text, Tipped as _, clock, ease_out_cubic, snapped, tabular,
 };
 
 use crate::chrome::{Chrome, PlayerBar, foot_fade, jam};
@@ -258,7 +257,7 @@ impl Comments {
             .items_center()
             .gap_1p5()
             .min_w_0()
-            .child(Label::new(t!("comments-title")).eyebrow())
+            .child(ui::eyebrow(t!("comments-title")))
             .children(count.map(|count| {
                 div()
                     .id("comments-count")
@@ -361,7 +360,7 @@ impl Comments {
     fn composer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if std::mem::take(&mut self.focusing) {
             let field = self.field.read(cx).focus_handle(cx);
-            field.focus_after_frame(window, cx);
+            ui::focus_after_frame(&field, window, cx);
         }
         let theme = *cx.theme();
         let thread = Sonora::global(cx).comments.read(cx);
@@ -371,8 +370,7 @@ impl Comments {
             let name = comment.author.name.as_str();
             // frosted as the field is, so it reads over the list blurring away under it, and as
             // wide as what it says
-            div()
-                .popover_surface(cx)
+            ui::popover_surface(div(), cx)
                 .flex()
                 .items_center()
                 .gap_1()
@@ -521,9 +519,7 @@ impl Render for Comments {
             CommentsState::Loading | CommentsState::Ready => None,
         };
         let content = match (vacancy, &state) {
-            (Some(vacancy), _) => Label::new(vacancy)
-                .vacant()
-                .spoken("comments-empty")
+            (Some(vacancy), _) => ui::spoken_vacant("comments-empty", vacancy)
                 .flex_1()
                 .into_any_element(),
             (None, CommentsState::Loading) => div()
@@ -595,8 +591,7 @@ impl Render for Comments {
                 .child(match writable {
                     true => self.composer(window, cx).into_any_element(),
                     // drawn as the field would be, frosted the same way, with nothing to write in
-                    false => div()
-                        .popover_surface(cx)
+                    false => ui::popover_surface(div(), cx)
                         .id("comments-closed")
                         .role(Role::Label)
                         .aria_label(t!("comments-closed"))
@@ -1946,8 +1941,7 @@ fn card(comment: &Comment, key: usize, cx: &App) -> gpui::Stateful<gpui::Div> {
         time = time.as_ref(),
         text = comment.body.as_str()
     );
-    div()
-        .popover_surface(cx)
+    ui::popover_surface(div(), cx)
         .id(("comment-pop", key))
         .role(Role::Button)
         .aria_label(label)
