@@ -559,7 +559,7 @@ impl CatalogSource {
                             Vec::new()
                         })
                 };
-                let (track, credits) =
+                let (mut track, credits) =
                     tokio::try_join!(self.backend.track(id), async { Ok(credits.await) })?;
                 let album_id = track.album_id.clone();
                 let artist_id = track

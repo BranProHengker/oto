@@ -66,12 +66,12 @@ impl Reposts {
 
     /// The provider of `track`'s reposting, where it lets the listener repost.
     fn reposting(&self, track: &str, cx: &App) -> Option<Arc<dyn Reposting>> {
-        if track.is_local() || track.is_station() {
+        if !matches!(IdKind::of(track), IdKind::Provider(_)) {
             return None;
         }
         self.session
             .read(cx)
-            .features_of(Shelf::of_track(track))
+            .features_of(Shelf::of(track))
             .get::<dyn Reposting>()
     }
 

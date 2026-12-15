@@ -729,7 +729,9 @@ impl History {
                     .await
                 })
                 .await
-                .unwrap_or_else(|error| (Err(error.into()), Ok(Plays::default())));
+                .map_err(anyhow::Error::from)
+                .and_then(|res| res.map_err(anyhow::Error::from))
+                .unwrap_or_else(|error| (Err(error), Ok(Plays::default())));
             this.update(cx, |this, cx| {
                 this.task = None;
                 let recent = this.page_in(&scope, recent);

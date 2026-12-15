@@ -573,7 +573,7 @@ impl Comments {
             .read(cx)
             .shown_track(cx)
             .and_then(|track| track.id)
-            .filter(|id| !id.is_station());
+            .filter(|id| !matches!(IdKind::of(id), IdKind::Station { .. }));
         // a chosen song that comes to play is the song playing from then on
         if self.chosen.as_ref().is_some_and(|song| song.id == playing) {
             self.chosen = None;
@@ -599,7 +599,7 @@ impl Comments {
 
     /// Reads the first page of the song's comments.
     fn load(&mut self, track: String, cx: &mut Context<Self>) {
-        let shelf = Shelf::of_track(&track);
+        let shelf = Shelf::of(&track);
         let session = self.session.read(cx);
         let client = match self.supports(&track, cx) {
             true => session
@@ -693,7 +693,7 @@ impl Comments {
         let id = id.to_owned();
         self.read_likers(&id, track, client.clone(), cx);
         let read = self.io.spawn(async move { client.engagement(&id).await });
-        let held = track.clone();
+        let held = track.to_owned();
         self.counting = Some(cx.spawn(async move |this, cx| {
             let counted = join(read).await;
             this.update(cx, |this, cx| {
@@ -725,7 +725,7 @@ impl Comments {
         let read = self
             .io
             .spawn(async move { client.followed_likers(&id).await });
-        let held = track.clone();
+        let held = track.to_owned();
         self.liking = Some(cx.spawn(async move |this, cx| {
             let likers = join(read).await;
             this.update(cx, |this, cx| {
@@ -867,19 +867,18 @@ impl Comments {
         let track = self.track.as_ref()?;
         self.session
             .read(cx)
-            .features_of(Shelf::of_track(track))
+            .features_of(Shelf::of(track))
             .get::<T>()
     }
 
     /// Whether the song `track` can carry comments: its provider keeps them, and it is no
     /// local file or station.
     pub fn supports(&self, track: &str, cx: &App) -> bool {
-        !track.is_local()
-            && !track.is_station()
+        matches!(IdKind::of(track), IdKind::Provider(_))
             && self
                 .session
                 .read(cx)
-                .features_of(Shelf::of_track(track))
+                .features_of(Shelf::of(track))
                 .has::<dyn features::Comments>()
     }
 

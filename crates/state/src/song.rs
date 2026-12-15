@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use gpui::{App, Context, Entity, Task};
+use gpui::{Context, Entity, Task};
 use music::{AlbumDetail, ArtistProfile, Contributor, Fans, IdKind, Track};
 use tokio::task::AbortHandle;
 

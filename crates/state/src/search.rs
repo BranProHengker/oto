@@ -173,7 +173,7 @@ impl Hit {
 }
 
 /// What the provider answered a search with, before it is ranked against the library.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Catalog {
     pub(crate) tracks: Vec<Track>,
     pub(crate) albums: Vec<Album>,

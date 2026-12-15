@@ -438,7 +438,7 @@ impl Session {
         let SessionState::SignedIn(profile) = &self.state else {
             return None;
         };
-        let signed = !self.local_only && !self.guest() && !profile.id.is_empty();
+        let signed = self.client.is_some() && !self.guest() && !profile.id.is_empty();
         signed.then_some(profile.id.as_str())
     }
 
@@ -449,7 +449,7 @@ impl Session {
             return None;
         };
         let kept = self.features.has::<music::features::AccountPages>();
-        let shown = !self.local_only && !self.guest() && kept;
+        let shown = self.client.is_some() && !self.guest() && kept;
         (shown && !profile.id.is_empty()).then_some(profile.id.as_str())
     }
 
