@@ -85,6 +85,7 @@ impl SidebarRight {
             queue_aside,
             lyrics_aside,
             members,
+            comments,
             settings,
             width,
             open,

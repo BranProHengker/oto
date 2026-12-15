@@ -903,7 +903,7 @@ impl ArtistView {
                 },
                 window,
                 cx,
-                Rc::clone(notify),
+                notify,
                 move |index, _, cx| {
                     let Some(view) = opened.upgrade() else {
                         return div().into_any_element();

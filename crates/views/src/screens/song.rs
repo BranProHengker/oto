@@ -469,7 +469,7 @@ impl SongView {
         let album = detail.album();
         let album_name = album
             .map(|detail| detail.album.name.clone())
-            .unwrap_or_else(|| track.album.clone());
+            .unwrap_or_else(|| track.album.to_string());
         let release = album
             .map(|detail| release_date_label(&detail.album.release_date))
             .filter(|release| !release.is_empty());
@@ -916,15 +916,7 @@ impl SongView {
             )
         });
         [
-            ("song-fact-genres", t!("song-genres"), listed(&track.genres)),
-            (
-                "song-fact-tempo",
-                t!("song-tempo"),
-                meta.bpm
-                    .map(|bpm| t!("unit-bpm", value = f64::from(bpm.round()))),
-            ),
-            ("song-fact-tags", t!("song-tags"), listed(&meta.tags)),
-            ("song-fact-moods", t!("song-moods"), listed(&meta.moods)),
+            ("song-fact-genres", t!("song-genres"), listed(&track.tags)),
             ("song-fact-language", t!("song-language"), languages),
             (
                 "song-fact-content",

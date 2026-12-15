@@ -128,7 +128,7 @@ impl Comments {
             let thread = thread.read(cx);
             // a comment that went through empties the field, and a new song drops the reply
             let posted = thread.posted();
-            let track = thread.track().cloned();
+            let track = thread.track().map(str::to_owned);
             // a reply goes with the song and the comment it answers, and its draft goes with it
             let gone = this
                 .replying
@@ -201,7 +201,7 @@ impl Comments {
             focusing: false,
             foot: None,
             composed: Rc::new(Cell::new(cx.theme().metrics.control)),
-            track: thread.read(cx).track().cloned(),
+            track: thread.read(cx).track().map(str::to_owned),
             // the field says where a comment written now lands, which moves as the song plays
             _moment: cx.spawn(async move |this, cx| {
                 loop {
@@ -243,7 +243,7 @@ impl Comments {
         match (under > Pixels::ZERO, PlayerBar::floating(window, cx)) {
             (false, _) => inset,
             // the bar's height counts the clear space over the pill too
-            (true, true) => under - PlayerBar::clear(cx) + inset,
+            (true, true) => under - cx.theme().metrics.pad * 1.5 + inset,
             (true, false) => under + inset,
         }
     }
@@ -257,7 +257,7 @@ impl Comments {
             .items_center()
             .gap_1p5()
             .min_w_0()
-            .child(ui::eyebrow(t!("comments-title")))
+            .child(ui::eyebrow(t!("comments-title"), cx))
             .children(count.map(|count| {
                 div()
                     .id("comments-count")
@@ -482,7 +482,7 @@ impl Render for Comments {
                 liked_by(
                     "comments-likers",
                     thread.likers(),
-                    Shelf::of_track(track),
+                    Shelf::of(track),
                     theme.sidebar,
                     cx,
                 )
@@ -519,7 +519,7 @@ impl Render for Comments {
             CommentsState::Loading | CommentsState::Ready => None,
         };
         let content = match (vacancy, &state) {
-            (Some(vacancy), _) => ui::spoken_vacant("comments-empty", vacancy)
+            (Some(vacancy), _) => ui::spoken_vacant("comments-empty", vacancy, cx)
                 .flex_1()
                 .into_any_element(),
             (None, CommentsState::Loading) => div()
@@ -694,7 +694,7 @@ impl CommentList {
     /// the listener wrote and one they deleted leave the rest where they stand.
     fn sync(&mut self, cx: &mut Context<Self>) {
         let thread = Sonora::global(cx).comments.read(cx);
-        let track = thread.track().cloned();
+        let track = thread.track().map(str::to_owned);
         let ids: Vec<String> = thread
             .comments()
             .iter()
@@ -1521,7 +1521,7 @@ impl Pops {
         let thread = Sonora::global(cx).comments.clone();
         // a check that has not seen this song yet would take the pops for the last one's, and
         // the runs of the last song are none of this one's
-        let track = thread.read(cx).track().cloned();
+        let track = thread.read(cx).track().map(str::to_owned);
         if track != self.track {
             self.track = track;
             self.runs.clear();
@@ -1718,7 +1718,7 @@ impl Pops {
             return;
         }
         let position = sonora.playback.read(cx).live_position();
-        let track = thread.track().cloned();
+        let track = thread.track().map(str::to_owned);
         if track != self.track {
             self.track = track;
             self.last = position;
@@ -1875,20 +1875,8 @@ impl Render for Pops {
         // them. Above it the blur eases in over as much again as the field's stretch.
         let floating = self.over(stack);
         let lead = self.zone.max(theme.metrics.row);
-        let band = (floating > Pixels::ZERO).then(|| {
-            let corners = Corners {
-                bottom_right: super::foot_radius(window, cx),
-                ..Corners::default()
-            };
-            foot_fade(
-                floating + lead,
-                floating,
-                theme.sidebar,
-                corners,
-                window,
-                cx,
-            )
-        });
+        let band = (floating > Pixels::ZERO)
+            .then(|| foot_fade(floating + lead, floating, theme.sidebar, window, cx));
         // the panel's height, which a pop up fits to again as it changes
         let gauge = {
             let (tall, up) = (self.tall.clone(), !self.pops.is_empty());
