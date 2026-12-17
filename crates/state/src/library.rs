@@ -2120,7 +2120,7 @@ impl Library {
     /// When the listener favorited the track `id`, on whichever kind of shelf it is kept.
     /// `None` for a track that is no favorite and for one whose day the provider does not tell.
     pub fn track_saved_at(&self, id: &str) -> Option<i64> {
-        self.liked_at(LibraryPart::Songs, id)
+        self.liked_at(LibraryPart::Tracks, id)
             .or_else(|| self.favorites(id)?.tracks.find(id)?.added_at)
     }
 
