@@ -458,7 +458,8 @@ impl SettingsView {
             })
             .child(choose);
 
-        super::Row::new(t!("settings-background-image"), control).into_any_element()
+        super::Row::new(t!("settings-background-image"), control.into_any_element())
+            .into_any_element()
     }
 
     /// Asks for an image file and lays it behind the window once it decodes. A file that does

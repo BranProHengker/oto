@@ -16,17 +16,16 @@ use std::time::Duration;
 use gpui::accesskit::Role;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClickEvent, ClipboardItem, Context, Div, Entity, MouseDownEvent, Pixels,
-    Point, Render, SharedString, WeakEntity, Window, div, relative, rems,
+    AnyElement, App, ClickEvent, Context, Div, Entity, MouseDownEvent, Pixels, Point, Render,
+    SharedString, WeakEntity, Window, div, relative, rems,
 };
 use i18n::t;
 use input::ToggleComments;
+use music::Track;
 use music::features::Radio;
-use music::{Lyrics, Track};
 use router::Destination;
 use state::{
-    LyricsState, Origin, Outcome, Peek, Playback, PlaybackState, Shelf, SongDetail,
-    SongPageChanged, Sonora, Spot, Toasts,
+    Origin, Peek, Playback, PlaybackState, Shelf, SongDetail, SongPageChanged, Sonora, Spot,
 };
 use ui::{
     ActiveTheme as _, Button, Card, InlineLink, InlineLinks, Menu, MenuItem, Picker, Popovers,
@@ -388,57 +387,15 @@ impl SongView {
     /// `revealing` adds showing a local song's file, for when its button left the row.
     fn overflow(&self, track: &Track, revealing: bool, cx: &Context<Self>) -> Menu {
         let menu = self.track_menu.for_track(track, cx);
-        let reveal = local_file(track).filter(|_| revealing).map(|path| {
+        let Some(reveal) = local_file(track).filter(|_| revealing).map(|path| {
             MenuItem::new("song-reveal", t!("song-show-in-folder"))
                 .icon(REVEAL_ICON)
                 .on_click(move |_, _, cx| cx.reveal_path(&path))
-        });
-        let copy = Sonora::global(cx)
-            .settings
-            .read(cx)
-            .lyrics_enabled()
-            .then(|| self.copy_lyrics(cx));
-        if reveal.is_none() && copy.is_none() {
+        }) else {
             return menu;
-        }
+        };
         menu.item(MenuItem::separator("song-page-actions"))
-            .items(reveal)
-            .items(copy)
-    }
-
-    /// The menu's line that copies the song's lyrics, greyed while they are still being found.
-    fn copy_lyrics(&self, cx: &Context<Self>) -> MenuItem {
-        let detail = self.detail.clone();
-        let loading = detail.read(cx).lyrics_loading();
-        let copy = MenuItem::new(
-            "song-copy-lyrics",
-            match loading {
-                true => t!("lyrics-loading"),
-                false => t!("lyrics-copy"),
-            },
-        )
-        .icon("icons/copy.svg")
-        .on_click(move |_, _, cx| {
-            detail.update(cx, |detail, cx| {
-                detail.load_lyrics(
-                    |result, cx| match result {
-                        Ok(sheet) => copy_lyrics(sheet, cx),
-                        Err(LyricsState::Instrumental) => {
-                            Toasts::show(Outcome::Info, "lyrics-instrumental", cx)
-                        }
-                        Err(LyricsState::Failed(_)) => {
-                            Toasts::show(Outcome::Failed, "lyrics-failed", cx)
-                        }
-                        Err(_) => Toasts::show(Outcome::Info, "lyrics-missing", cx),
-                    },
-                    cx,
-                );
-            });
-        });
-        match loading {
-            true => copy.disabled(),
-            false => copy,
-        }
+            .item(reveal)
     }
 
     /// The button that shows a local song's file in the system's file manager. `None` for a song
@@ -598,7 +555,7 @@ impl SongView {
             .on_click(move |_, window, cx| {
                 let (wanted, shown) = {
                     let thread = thread.read(cx);
-                    (thread.wanted(), thread.track() == song.id.as_ref())
+                    (thread.wanted(), thread.track() == song.id.as_deref())
                 };
                 if !(wanted && shown) {
                     thread.update(cx, |thread, cx| thread.choose(song.clone(), cx));
@@ -655,14 +612,19 @@ impl SongView {
             .position(|listed| listed.id.as_ref() == Some(id))?;
         let view = self.me.clone();
         Some(
-            Place::new(self.album.clone(), at, album, name, self.playback.clone()).on_context_menu(
-                move |place, event, _, cx| {
-                    view.update(cx, |this, cx| {
-                        this.open_menu(Menued::Album(place), event, cx)
-                    })
-                    .ok();
-                },
-            ),
+            Place::new(
+                self.album.clone(),
+                at,
+                album.to_string(),
+                name,
+                self.playback.clone(),
+            )
+            .on_context_menu(move |place, event, _, cx| {
+                view.update(cx, |this, cx| {
+                    this.open_menu(Menued::Album(place), event, cx)
+                })
+                .ok();
+            }),
         )
     }
 
@@ -761,7 +723,7 @@ impl SongView {
         Some(preview.on_open(move |_, window, cx| {
             let shown = {
                 let thread = thread.read(cx);
-                thread.wanted() && thread.track() == song.id.as_ref()
+                thread.wanted() && thread.track() == song.id.as_deref()
             };
             if shown {
                 return;
@@ -809,6 +771,15 @@ impl SongView {
             .and_then(|album| album.album.copyright_lines().first().copied())
             .map(copyright_notice);
 
+        let local = local_file(track);
+        let lrc = local.as_ref().map(|path| {
+            let lrc = path.with_extension("lrc");
+            match lrc.exists() {
+                true => SharedString::from(lrc.to_string_lossy().to_string()),
+                false => t!("common-none"),
+            }
+        });
+
         FinePrint::new()
             .chips(chips)
             .fact("song-fact-label", t!("song-label"), label)
@@ -817,18 +788,18 @@ impl SongView {
                 t!("song-album-artist"),
                 album_artist,
             )
-            .fact(
-                "song-fact-tempo",
-                t!("song-tempo"),
-                meta.bpm
-                    .map(|bpm| t!("unit-bpm", value = f64::from(bpm.round()))),
-            )
             .fact("song-fact-language", t!("song-language"), languages)
             .fact(
                 "song-fact-isrc",
                 t!("tags-isrc"),
                 meta.isrc.clone().map(SharedString::from),
             )
+            .fact(
+                "song-fact-path",
+                t!("song-file-path"),
+                local.map(|path| SharedString::from(path.to_string_lossy().to_string())),
+            )
+            .fact("song-fact-lyrics-file", t!("song-lyrics-file"), lrc)
             .notice(notice)
     }
 
@@ -870,7 +841,7 @@ impl SongView {
     /// Opening the same song again is the retry.
     fn failure(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let id = self.detail.read(cx).id()?.to_owned();
-        let reason = match trouble::unreachable(Shelf::of(&id), cx) {
+        let reason = match trouble::unreachable(&id, cx) {
             true => None,
             false => Some(self.detail.read(cx).error()?.to_owned()),
         };
@@ -904,7 +875,6 @@ impl Render for SongView {
             viewer.close_if_stale(owner.as_deref(), cover.as_deref(), window, cx)
         });
         if let Some(failure) = self.failure(cx) {
-            CoverViewer::unseen(&self.cover_viewer, cx);
             return div()
                 .id("song-failure")
                 .role(Role::Alert)
@@ -973,14 +943,9 @@ impl Render for SongView {
                         // Where the uploader both tagged the song and wrote about it, the
                         // chips close what they wrote, as one thing said about the song. Any
                         // other song keeps them at the foot of the page.
-                        let chips = Chips::new()
-                            .with(&track.genres)
-                            .with(&track.meta.moods)
-                            .with(&track.meta.tags);
+                        let chips = Chips::new().with(&track.tags);
                         let description = self.description(&track, cx);
-                        let closes = description.is_some()
-                            && !track.meta.tags.is_empty()
-                            && !chips.is_empty();
+                        let closes = description.is_some() && !chips.is_empty();
                         let (tags, chips) = match closes {
                             true => (Some(chips), Chips::new()),
                             false => (None, chips),
@@ -1092,25 +1057,4 @@ fn local_file(track: &Track) -> Option<PathBuf> {
         .as_deref()
         .and_then(music::path_from_track_id)
         .map(std::path::Path::to_path_buf)
-}
-
-/// Copies the original text of the whole sheet, including any backing vocals.
-fn copy_lyrics(lyrics: Lyrics, cx: &mut App) {
-    let text = match lyrics {
-        Lyrics::Plain { text, .. } => text,
-        Lyrics::Synced { lines } => lines
-            .iter()
-            .flat_map(|line| {
-                std::iter::once(line.text.as_str())
-                    .chain(line.secondary.iter().map(|lane| lane.text.as_str()))
-            })
-            .collect::<Vec<_>>()
-            .join("\n"),
-    };
-    if text.trim().is_empty() {
-        Toasts::show(Outcome::Info, "lyrics-missing", cx);
-        return;
-    }
-    cx.write_to_clipboard(ClipboardItem::new_string(text));
-    Toasts::show(Outcome::Done, "toast-lyrics-copied", cx);
 }
