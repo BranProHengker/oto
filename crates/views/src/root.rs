@@ -26,7 +26,7 @@ use ui::{
 
 use crate::chrome::{
     Busy, JamCode, JamInvite, JamJoin, PlayerBar, SessionCode, SessionJoin, ThemeInvite, TitleBar,
-    TitleBarEvent, TitleBarOptions, ToastStack, Toolbar, Tooled,
+    TitleBarEvent, TitleBarOptions, ToastStack, Toolbar, Tooled, Wallpaper,
 };
 use crate::screens::radio::RadioView;
 use crate::screens::search::SearchView;
@@ -232,6 +232,8 @@ pub struct Root {
     screens: Screens,
     adaptive: Entity<Adaptive>,
     background: Option<gpui::WindowBackgroundAppearance>,
+    /// The image laid behind the window, when the settings name one.
+    pub(crate) wallpaper: Wallpaper,
     /// The font the window is set in and the name it was built from, rebuilt only when the
     /// chosen font changes since the root renders every frame anything below it animates.
     font: Option<(String, Font)>,
@@ -477,6 +479,7 @@ impl Root {
             overlays: Overlays::default(),
             toasts: cx.new(ToastStack::new),
             background: None,
+            wallpaper: Wallpaper::default(),
             font: None,
             #[cfg(target_os = "windows")]
             rounded: None,
@@ -720,9 +723,6 @@ impl Root {
                 if let Some(artist) = self.screens.artist.clone() {
                     artist.update(cx, |view, cx| view.escape(cx));
                 }
-            }
-            Destination::Song(_) => {
-                self.screens.song.update(cx, |view, cx| view.escape(cx));
             }
             _ => {}
         }
@@ -1319,7 +1319,11 @@ impl Render for Root {
 
         let theme = *cx.theme();
         window.set_rem_size(theme.font_size);
-        let appearance = ui::backdrop(theme.blur_window, theme.transparent);
+        // An image behind the window covers it whole, so the desktop never shows through and
+        // the window is opaque to it however thin its fills are.
+        let backed = self.wallpaper.follow(window, cx);
+        ui::Backed::set(backed, cx);
+        let appearance = ui::backdrop(theme.blur_window, theme.transparent && !backed);
         if self.background != Some(appearance) {
             self.background = Some(appearance);
             window.set_background_appearance(appearance);
@@ -1584,6 +1588,9 @@ impl Render for Root {
             .children(self.overlays.mount(&self.theme_invite, window, cx))
             .children(self.overlays.mount(&self.powerbar, window, cx));
 
+        // Whether the page colour goes down under everything. The ambient field and the ground
+        // fading in under an opening player each bring their own.
+        let paged = !ambient && !opening;
         let root = div()
             .relative()
             .flex()
@@ -1593,7 +1600,7 @@ impl Render for Root {
             .when_some(radius, |this, radius| {
                 this.rounded(radius).overflow_hidden()
             })
-            .when(!ambient && !opening, |this| this.bg(theme.background))
+            .when(paged && !backed, |this| this.bg(theme.background))
             .text_color(theme.foreground)
             .capture_any_mouse_down(|_, window, cx| {
                 if ui::cancel_middle_scroll(cx) {
@@ -1678,6 +1685,13 @@ impl Render for Root {
                     this.show_side(SideTab::Comments, cx)
                 }),
             )
+            // The background image lies under all of it and takes the page colour over itself.
+            .when(backed, |this| {
+                this.child(
+                    self.wallpaper
+                        .layer(radius, paged.then_some(theme.background), cx),
+                )
+            })
             // The ambient background sits behind everything, title bar included.
             .when(ambient && !opening, |this| this.child(self.ambient.clone()))
             .children(leaving)

@@ -176,4 +176,12 @@ impl QueueView {
             Source::Remote(devices) => devices.read(cx).queue_tracks(position),
         }
     }
+
+    /// The occurrence identity of the track at `position`, when this app owns the queue.
+    pub fn uid(&self, position: QueuePosition, cx: &App) -> Option<String> {
+        match &self.source {
+            Source::Local(queue) => queue.read(cx).uid(position).map(str::to_owned),
+            Source::Remote(_) => None,
+        }
+    }
 }

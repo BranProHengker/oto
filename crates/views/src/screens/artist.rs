@@ -38,6 +38,7 @@ use crate::shared::picks::{Picks, Shape};
 use crate::shared::shelves::{Rail, RailSpec};
 use crate::shared::tracks::{PlaybackStatus, TrackSource, Tracks, drop_picked, playback_status};
 use crate::shared::trouble;
+use crate::shared::unfold::unfold;
 
 const SECTION: &str = "artist";
 const RELEASE_ROWS: usize = 2;
@@ -867,18 +868,11 @@ impl ArtistView {
         let expanded = self.releases_expanded;
 
         Some(
-            Button::new("artist-releases-more")
-                .label(match expanded {
-                    true => t!("artist-releases-less"),
-                    false => t!("artist-releases-more"),
-                })
-                .trailing(chevron(expanded))
-                .small()
-                .ghost()
-                .aria_expanded(expanded)
-                .on_click(cx.listener(move |this, _, window, cx| {
+            unfold("artist-releases-more", expanded).on_click(cx.listener(
+                move |this, _, window, cx| {
                     this.set_release_view(this.release_filter, !expanded, columns, window, cx);
-                })),
+                },
+            )),
         )
     }
 
@@ -987,25 +981,16 @@ impl ArtistView {
         let theme = *cx.theme();
         let expanded = self.shown > LISTED;
         let more = (self.popular.len() > LISTED).then(|| {
-            Button::new("artist-popular-more")
-                .label(match expanded {
-                    true => t!("artist-popular-less"),
-                    false => t!("artist-popular-more"),
-                })
-                .trailing(chevron(expanded))
-                .small()
-                .ghost()
-                .aria_expanded(expanded)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.show(
-                        match expanded {
-                            true => LISTED,
-                            false => LISTED_MAX,
-                        },
-                        cx,
-                    );
-                    cx.notify();
-                }))
+            unfold("artist-popular-more", expanded).on_click(cx.listener(move |this, _, _, cx| {
+                this.show(
+                    match expanded {
+                        true => LISTED,
+                        false => LISTED_MAX,
+                    },
+                    cx,
+                );
+                cx.notify();
+            }))
         });
 
         div()
@@ -1460,11 +1445,4 @@ fn artist_meta(listeners: Option<SharedString>, followers: Option<SharedString>)
 
 fn release_gap(window: &Window) -> Pixels {
     snapped(window.rem_size() * 1.5, window)
-}
-
-fn chevron(expanded: bool) -> &'static str {
-    match expanded {
-        true => "icons/chevron-up.svg",
-        false => "icons/chevron-down.svg",
-    }
 }

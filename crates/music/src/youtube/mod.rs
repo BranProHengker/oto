@@ -25,7 +25,7 @@ use ytmusic::YtMusic;
 use crate::features::{
     AiMarks, CollectionRadio, Comments, Downloads, Keeps, PlaylistArrival, PlaylistCovers,
     PlaylistOrder, PlaylistVisibility, PublicService, Qualities, Radio, ServiceIds, SkipSegments,
-    SongArrival,
+    SongArrival, SongPages,
 };
 use crate::youtube::playback::Factory;
 
@@ -390,6 +390,7 @@ fn features(client: &Arc<YouTubeClient>) -> Features {
         .with::<dyn SkipSegments>(client.clone())
         .with::<dyn AiMarks>(Arc::new(ai::Marks::default()))
         .with::<dyn Comments>(client.clone())
+        .with::<dyn SongPages>(client.clone())
         .fact(Keeps)
         .fact(Downloads)
         .fact(Qualities(playback::QUALITIES))

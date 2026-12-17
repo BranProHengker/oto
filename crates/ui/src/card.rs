@@ -18,6 +18,7 @@ use crate::motion::{PRESS_SCALE, PRESS_SCALE_CARD, glow_fill, pressing, solid_fi
 use crate::skeleton::Skeleton;
 use crate::table::STACKED_LEADING;
 use crate::theme::ActiveTheme as _;
+use crate::time::tabular;
 use crate::tooltip::{ClippedText, Perch, Tipped as _};
 use crate::{Badge, Sparkle};
 
@@ -57,6 +58,8 @@ pub struct Card {
     trailing: Option<AnyElement>,
     cover: Option<String>,
     fallback: Option<SharedString>,
+    /// What stands where the cover would, see [`Card::number`].
+    number: Option<SharedString>,
     accent: bool,
     art: Option<Pixels>,
     art_radius: Option<Pixels>,
@@ -109,6 +112,7 @@ impl Card {
             trailing: None,
             cover: None,
             fallback: None,
+            number: None,
             accent: false,
             art: None,
             art_radius: None,
@@ -239,6 +243,14 @@ impl Card {
 
     pub fn fallback(mut self, icon: impl Into<SharedString>) -> Self {
         self.fallback = Some(icon.into());
+        self
+    }
+
+    /// Stands `number` where the cover would, for a row of a list whose rows share one cover, as
+    /// the songs of an album do. The play control takes the number's place under the pointer
+    /// and while the row plays.
+    pub fn number(mut self, number: impl Into<SharedString>) -> Self {
+        self.number = Some(number.into());
         self
     }
 
@@ -409,6 +421,7 @@ impl RenderOnce for Card {
             trailing,
             cover,
             fallback,
+            number,
             accent,
             art,
             art_radius,
@@ -493,6 +506,26 @@ impl RenderOnce for Card {
                 .when(accent, Artwork::accent)
                 .into_any_element(),
         };
+        let numbered = number.is_some() && !loading;
+        let leading = match number.filter(|_| !loading) {
+            None => leading,
+            Some(number) => div()
+                .flex()
+                .flex_none()
+                .size(art)
+                .items_center()
+                .justify_center()
+                .text_size(theme.text(Text::Small))
+                .text_color(theme.muted_foreground)
+                .font_features(tabular())
+                // the play control stands here instead while it shows
+                .when(play.is_some(), |this| match playing {
+                    true => this.invisible(),
+                    false => this.group_hover(CARD_GROUP, |style| style.invisible()),
+                })
+                .child(number)
+                .into_any_element(),
+        };
         let leading = match play {
             None => leading,
             Some(play) => {
@@ -563,7 +596,8 @@ impl RenderOnce for Card {
                                     .justify_center()
                                     .rounded(corner)
                                     .cursor_pointer()
-                                    .bg(theme.overlay)
+                                    // a number has no picture for a veil to dim
+                                    .when(!numbered, |this| this.bg(theme.overlay))
                                     .role(gpui::accesskit::Role::Button)
                                     .aria_label(i18n::lookup(hint, None))
                                     // A glance card is little more than its cover, so the
@@ -577,7 +611,10 @@ impl RenderOnce for Card {
                                             .path(icons::path(glyph))
                                             .size(size)
                                             .flex_none()
-                                            .text_color(theme.overlay_foreground),
+                                            .text_color(match numbered {
+                                                true => tint.unwrap_or(theme.foreground),
+                                                false => theme.overlay_foreground,
+                                            }),
                                     )
                                     .on_click(move |event, window, cx| {
                                         play(event, window, cx);

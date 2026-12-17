@@ -12,6 +12,9 @@ common-save = Simpan
 common-delete = Hapus
 common-play = Putar
 common-more = Lainnya
+common-show-all = Tampilkan semua
+common-show-less = Tampilkan lebih sedikit
+common-open-named = Buka { $name }
 common-previous = Sebelumnya
 common-next = Berikutnya
 common-dismiss = Tutup
@@ -569,12 +572,31 @@ kind-playlist = Playlist
 
 # song page
 song-eyebrow = Lagu
+song-view-album = Lihat album
+song-on-album = Di { $album }
+song-similar = Lainnya seperti ini
+song-waveform = Bentuk gelombang
+song-yours = Milik Anda
+song-yours-plays = { $count ->
+    [one] Diputar sekali
+   *[other] Diputar { $count } kali
+}
+song-yours-liked = Disukai pada { $date }
+song-yours-playlists = { $count ->
+    [one] Di playlist Anda
+   *[other] Di playlist Anda
+}
 song-show-in-folder = Tampilkan di folder
 song-loading = Memuat informasi lagu…
 song-about = Tentang lagu ini
 song-album = Album
 song-released = Dirilis
 song-streams = Stream
+song-streams-count = { $count ->
+    [one] { $shown } pemutaran
+   *[other] { $shown } pemutaran
+}
+song-description = Deskripsi
 song-position = Posisi
 song-label = Label
 song-popularity = Popularitas
@@ -616,6 +638,7 @@ song-role-chorus-master = Pemimpin paduan suara
 song-role-concertmaster = Konsertmaster
 song-details = Genre & detail
 song-genres = Genre
+song-tempo = Tempo
 song-language = Bahasa
 song-content = Konten
 song-explicit = Eksplisit
@@ -793,6 +816,11 @@ settings-opacity = Opasitas
 settings-opacity-detail = Atur tingkat transparansi latar belakang aplikasi
 settings-opacity-value = { $percent }%
 settings-theme-folder = Buka konfigurasi
+settings-background-image = Gambar latar
+settings-background-image-detail = Tampilkan gambar atau GIF di balik seluruh aplikasi. Opasitas mengatur seberapa jelas tampilannya
+settings-background-image-choose = Pilih gambar
+settings-background-image-change = Ubah
+settings-background-image-remove = Hapus gambar latar
 settings-theme-explore = Jelajah tema komunitas
 settings-theme-explore-detail = Temukan tema buatan orang lain dan pasang hanya dengan satu klik
 settings-theme-delete = Hapus tema
@@ -1429,6 +1457,7 @@ toast-playlist-imported-partly = { $name } berhasil diimpor tanpa { $count ->
 toast-playlist-import-empty = Tidak ada lagu dari { $name } yang ada di koleksi Anda
 toast-playlist-exported = Playlist berhasil diekspor
 toast-file-dialog-failed = Dialog file tidak dapat dibuka
+toast-background-image-failed = Tidak dapat menampilkan gambar tersebut sebagai latar
 toast-queued-track = { $name } ditambahkan ke antrean
 toast-next-track = { $name } akan diputar berikutnya
 toast-last-track = { $name } akan diputar terakhir

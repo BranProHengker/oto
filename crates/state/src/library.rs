@@ -2117,6 +2117,13 @@ impl Library {
         held.starred.dates().of(part)?.get(id).copied()
     }
 
+    /// When the listener favorited the track `id`, on whichever kind of shelf it is kept.
+    /// `None` for a track that is no favorite and for one whose day the provider does not tell.
+    pub fn track_saved_at(&self, id: &str) -> Option<i64> {
+        self.liked_at(LibraryPart::Songs, id)
+            .or_else(|| self.favorites(id)?.tracks.find(id)?.added_at)
+    }
+
     /// Whether a catalog shelf knows the day any favorite of `part` was made, so a Date liked
     /// column has something to show.
     pub fn dates_likes(&self, part: LibraryPart) -> bool {

@@ -377,6 +377,24 @@ pub trait Reposts: Send + Sync {
     async fn set_reposted(&self, track_id: &str, reposted: bool) -> Result<()>;
 }
 
+/// The provider draws how loud a track is along its length, as SoundCloud does under its
+/// player.
+#[async_trait]
+pub trait Waveforms: Send + Sync {
+    /// How loud the track is at evenly spaced moments from its start to its end, each from 0
+    /// to 1. `None` for a track the provider drew no waveform for.
+    async fn waveform(&self, track_id: &str) -> Result<Option<Vec<f32>>>;
+}
+
+/// A song's own page learns more about it than [`MusicApi::track`] does, as YouTube Music
+/// names each artist and the album only in the song's watch panel.
+#[async_trait]
+pub trait SongPages: Send + Sync {
+    /// The track `track_id` as its page shows it. It costs more than [`MusicApi::track`], so
+    /// only the song page asks.
+    async fn song_track(&self, track_id: &str) -> Result<Track>;
+}
+
 /// The ids of a [`PublicService`] that ListenBrainz keeps apart from the page of a listen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ServiceIds {
@@ -462,3 +480,5 @@ impl Feature for FixedCovers {}
 impl Feature for AccountPages {}
 impl Feature for BannerShape {}
 impl Feature for TrackOpensDetails {}
+impl Feature for dyn Waveforms {}
+impl Feature for dyn SongPages {}

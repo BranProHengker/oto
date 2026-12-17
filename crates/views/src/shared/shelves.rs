@@ -2,14 +2,17 @@ use gpui::accesskit::Role;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Axis, Context, Div, ElementId, Entity, EntityId, Pixels, ScrollEvent,
-    ScrollHandle, SharedString, Stateful, WeakEntity, Window, div, point, px,
+    ScrollHandle, SharedString, Stateful, StyleRefinement, WeakEntity, Window, div, point, px, svg,
 };
+use i18n::t;
+use router::{Destination, Link as _};
 use std::rc::Rc;
 
 use music::{GenreItem, GenreSection};
 use state::Playback;
 use ui::{
     ActiveTheme as _, Button, Card, Deck, Glide, Hold, Mode, Skeleton, Text, heading, snapped,
+    tabular,
 };
 
 use crate::shared::album_grid::{CardGrid, CardLayout};
@@ -23,6 +26,7 @@ const PENDING: usize = 3;
 const RAIL_GAP: Pixels = px(16.);
 const STACK_GAP: Pixels = px(32.);
 const LANE_GAP: Pixels = px(8.);
+const MORE: &str = "shelf-more";
 const HEADING_GAP: Pixels = px(12.);
 const LEADING: f32 = 1.4;
 const HEADING: Pixels = px(140.);
@@ -499,6 +503,127 @@ fn slide(
 /// One horizontal card rail outside a shelf page: a heading with paging arrows over a
 /// sideways scroller. Artist and album pages draw their recommendations with these, so
 /// neither rebuilds the scroll plumbing a shelf keeps for its sections.
+/// A section title with an optional count and optional link to open the full collection.
+#[derive(IntoElement)]
+pub(crate) struct PagedHead {
+    tag: &'static str,
+    place: Option<usize>,
+    title: SharedString,
+    base: Div,
+    /// The page the section is the first row of. With one, the title and a chevron after it
+    /// are the link that opens it.
+    more: Option<Destination>,
+    /// How many things the section is about, set quietly after the title.
+    count: Option<SharedString>,
+}
+
+impl PagedHead {
+    pub(crate) fn new(tag: &'static str, title: impl Into<SharedString>) -> Self {
+        Self {
+            tag,
+            place: None,
+            title: title.into(),
+            base: div(),
+            more: None,
+            count: None,
+        }
+    }
+
+    /// Makes the title the link to `more`, the page the section is the first row of.
+    pub(crate) fn more(mut self, more: Option<Destination>) -> Self {
+        self.more = more;
+        self
+    }
+
+    /// Sets `count` after the title, quieter than it: how many things the section is about
+    /// when it shows only some of them. It is drawn only, so whoever sets it says the count to
+    /// screen readers on the section itself.
+    pub(crate) fn count(mut self, count: Option<SharedString>) -> Self {
+        self.count = count;
+        self
+    }
+}
+
+impl Styled for PagedHead {
+    fn style(&mut self) -> &mut StyleRefinement {
+        self.base.style()
+    }
+}
+
+impl RenderOnce for PagedHead {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let Self {
+            tag,
+            place,
+            title,
+            mut base,
+            more,
+            count,
+        } = self;
+        let overrides = std::mem::take(base.style());
+        let theme = *cx.theme();
+        let id = match place {
+            Some(place) => SharedString::from(format!("{tag}-heading-{place}")),
+            None => SharedString::from(format!("{tag}-heading")),
+        };
+        let head = shelf_heading(id, title.clone(), cx);
+        let head = match count {
+            None => head.into_any_element(),
+            Some(count) => div()
+                .flex()
+                .items_baseline()
+                .gap_2()
+                .min_w_0()
+                .child(head)
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(theme.text(Text::Large))
+                        .text_color(theme.muted_foreground)
+                        .font_features(tabular())
+                        .child(count),
+                )
+                .into_any_element(),
+        };
+        let head = match more {
+            None => head,
+            Some(more) => {
+                let more_id = match place {
+                    Some(place) => SharedString::from(format!("{tag}-more-{place}")),
+                    None => SharedString::from(format!("{tag}-more")),
+                };
+                div()
+                    .id(more_id)
+                    .group(MORE)
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .min_w_0()
+                    .link(more)
+                    .aria_label(t!("common-open-named", name = title.as_ref()))
+                    .child(head)
+                    .child(
+                        svg()
+                            .path(icons::path("icons/chevron-right.svg"))
+                            .size(theme.text(Text::Large))
+                            .flex_none()
+                            .text_color(theme.muted_foreground)
+                            .group_hover(MORE, move |style| style.text_color(theme.foreground)),
+                    )
+                    .into_any_element()
+            }
+        };
+        let mut out = base
+            .flex()
+            .items_end()
+            .justify_between()
+            .gap_4()
+            .child(head);
+        out.style().refine(&overrides);
+        out
+    }
+}
+
 pub(crate) struct Rail {
     scroll: ScrollHandle,
     glide: Glide,

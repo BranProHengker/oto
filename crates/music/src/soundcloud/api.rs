@@ -12,7 +12,7 @@ use std::time::Duration;
 use crate::cover::{self, CoverLimits};
 use crate::features::{
     CollectionRadio, CommentLikes, CommentWriting, Comments, PlaylistCovers, PlaylistOrder,
-    PlaylistVisibility, Radio, Reposts, ServerShares,
+    PlaylistVisibility, Radio, Reposts, ServerShares, Waveforms,
 };
 use crate::{
     Album, AlbumDetail, Artist, ArtistCatalogue, ArtistProfile, Comment, Contributor, CoverSize,
@@ -394,6 +394,9 @@ impl MusicApi for SoundCloudClient {
             .get(&format!("tracks/{}", numeric(track_id)?), &[])
             .await
             .context("cannot load the track")?;
+        if let Some(address) = track["waveform_url"].as_str() {
+            self.note_waveform(numeric(track_id)?, address);
+        }
         wire::track(&track).context("soundcloud answered without the track")
     }
 
@@ -902,6 +905,15 @@ impl Comments for SoundCloudClient {
             .as_deref()
             .context("the track has no soundcloud id")?;
         Ok(Some(self.waveform_comments(numeric(id)?).await?))
+    }
+}
+
+#[async_trait]
+impl Waveforms for SoundCloudClient {
+    async fn waveform(&self, track_id: &str) -> Result<Option<Vec<f32>>> {
+        self.levels(numeric(track_id)?)
+            .await
+            .context("cannot load the track's waveform")
     }
 }
 

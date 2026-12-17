@@ -586,6 +586,18 @@ impl History {
     }
 
     /// Drops the list and loads it again, so the page shows its skeleton until the plays land.
+    /// How often the listener played the song `id` as far as the kept history goes, and when
+    /// last, as a Unix time. `None` for a song the history does not hold.
+    pub fn plays_of(&self, id: &str) -> Option<(usize, i64)> {
+        let mut plays = self
+            .tracks
+            .iter()
+            .filter(|track| track.id.as_deref() == Some(id))
+            .filter_map(|track| track.added_at);
+        let first = plays.next()?;
+        Some(plays.fold((1, first), |(count, last), at| (count + 1, last.max(at))))
+    }
+
     /// Whether the provider holds older plays than the list shows.
     pub fn has_more(&self) -> bool {
         self.paging

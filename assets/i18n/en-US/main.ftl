@@ -635,6 +635,20 @@ kind-playlist = Playlist
 
 # song page
 song-eyebrow = Song
+song-view-album = View album
+song-on-album = On { $album }
+song-similar = More like this
+song-waveform = Waveform
+song-yours = Yours
+song-yours-plays = { $count ->
+    [one] Played once
+   *[other] Played { $count } times
+}
+song-yours-liked = Liked on { $date }
+song-yours-playlists = { $count ->
+    [one] In your playlist
+   *[other] In your playlists
+}
 song-play = Play song
 song-show-in-folder = Show in folder
 song-loading = Loading song information…
@@ -642,6 +656,11 @@ song-about = About this song
 song-album = Album
 song-released = Released
 song-streams = Streams
+song-streams-count = { $count ->
+    [one] { $shown } stream
+   *[other] { $shown } streams
+}
+song-description = Description
 song-position = Position
 song-label = Label
 song-popularity = Popularity
@@ -683,6 +702,7 @@ song-role-chorus-master = Chorus master
 song-role-concertmaster = Concertmaster
 song-details = Genres & details
 song-genres = Genres
+song-tempo = Tempo
 song-language = Language
 song-content = Content
 song-explicit = Explicit
@@ -1531,6 +1551,7 @@ toast-playlist-import-empty = None of the songs in { $name } are in your library
 toast-playlist-folder-unscanned = { $name } is not one of your music folders
 toast-playlist-exported = Playlist exported
 toast-file-dialog-failed = Could not open the file dialog
+toast-background-image-failed = Could not show that image as the background
 toast-queued-track = { $name } added to the queue
 toast-next-track = { $name } plays next
 toast-last-track = { $name } plays last
@@ -1997,6 +2018,7 @@ common-redo = Redo
 common-server-address = Server address
 common-show-all = Show all
 common-show-less = Show less
+common-open-named = Open { $name }
 common-sonora = Oto
 common-unavailable = { $name } (unavailable)
 common-undo = Undo
@@ -2084,6 +2106,11 @@ settings-tealfm-detail = Sign in with your Bluesky handle, or one from any other
 settings-theme-delete = Delete theme
 settings-theme-delete-detail = This removes it from your themes folder. It cannot be undone.
 settings-theme-delete-title = Delete { $name }?
+settings-background-image = Background image
+settings-background-image-detail = Show a picture or a GIF behind the whole app. Opacity sets how much of it shows
+settings-background-image-choose = Choose image
+settings-background-image-change = Change
+settings-background-image-remove = Remove the background image
 settings-theme-explore = Explore community themes
 settings-theme-explore-detail = Find themes other people made and install them in one click
 settings-update-channel = Release channel

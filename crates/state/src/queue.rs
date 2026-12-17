@@ -797,6 +797,11 @@ impl Queue {
         self.past.iter().map(|entry| entry.track.as_ref())
     }
 
+    /// The occurrence identities of the played songs, in the same order as `past`.
+    pub fn past_uids(&self) -> impl ExactSizeIterator<Item = &str> {
+        self.past.iter().map(|entry| entry.uid.as_str())
+    }
+
     pub fn current(&self) -> Option<&Track> {
         self.current.as_ref().map(|entry| entry.track.as_ref())
     }
@@ -854,6 +859,11 @@ impl Queue {
     /// The full upcoming play order, including recommendations.
     pub fn upcoming(&self) -> impl ExactSizeIterator<Item = &Track> {
         self.upcoming.iter().map(|entry| entry.track.as_ref())
+    }
+
+    /// The occurrence identities of the upcoming play order, in the same order as `upcoming`.
+    pub fn upcoming_uids(&self) -> impl ExactSizeIterator<Item = &str> {
+        self.upcoming.iter().map(|entry| entry.uid.as_str())
     }
 
     /// How many playable songs are left before the recommendations. Songs that cannot play are
@@ -1366,6 +1376,81 @@ impl Queue {
                 self.source.retain(|kept| kept.uid != uid);
             }
         }
+        self.changed(cx);
+    }
+
+    /// Moves the songs at `rows` together to `gap`, keeping their order, under the same rules
+    /// as one move: a run landing in or right after the hand-queued stretch joins it, and one
+    /// dragged out of it back into the collection leaves it. A run holding a song that is not
+    /// a suggestion stops at the queue's end, so it never lands among the recommendations.
+    pub fn move_upcoming_to_gap_many(
+        &mut self,
+        rows: &[usize],
+        gap: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let mut rows = rows.to_vec();
+        rows.retain(|&row| row < self.upcoming.len());
+        rows.sort_unstable();
+        rows.dedup();
+        if rows.is_empty() {
+            return;
+        }
+        let suggestions = rows.iter().all(|&row| {
+            self.upcoming
+                .get(row)
+                .is_some_and(|entry| entry.kind == QueueKind::Suggested)
+        });
+        let gap = match suggestions {
+            true => gap,
+            false => gap.min(self.context_end()),
+        };
+        let gap = gap.min(self.upcoming.len());
+        let at = gap - rows.iter().filter(|&&row| row < gap).count();
+        if rows.iter().copied().eq(at..at + rows.len()) {
+            return;
+        }
+        let moved: Vec<Entry> = rows
+            .iter()
+            .rev()
+            .map(|&row| self.upcoming.remove(row).expect("rows were checked"))
+            .collect();
+        for (offset, entry) in moved.into_iter().rev().enumerate() {
+            self.upcoming.insert(at + offset, entry);
+        }
+        let run = at..at + rows.len();
+        // The run lands in one gap, so the entries around that gap decide its kind for all of
+        // it, exactly as they do for a single move: the run itself is not part of the stretch
+        // it joins.
+        let joins = joins_manual(
+            self.upcoming
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| !run.contains(index))
+                .map(|(_, entry)| entry),
+            at,
+        );
+        let mut unqueued = HashSet::new();
+        for position in run {
+            let in_body = self
+                .upcoming
+                .iter()
+                .skip(position + 1)
+                .any(|entry| entry.kind != QueueKind::Suggested);
+            let Some(entry) = self.upcoming.get_mut(position) else {
+                continue;
+            };
+            entry.kind = match (joins, entry.kind) {
+                (true, _) => QueueKind::Queued,
+                (false, QueueKind::Queued) => QueueKind::Context,
+                (false, QueueKind::Suggested) if in_body => QueueKind::Context,
+                (false, kind) => kind,
+            };
+            if entry.kind == QueueKind::Queued {
+                unqueued.insert(entry.uid.clone());
+            }
+        }
+        self.source.retain(|kept| !unqueued.contains(&kept.uid));
         self.changed(cx);
     }
 

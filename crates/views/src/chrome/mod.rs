@@ -1,5 +1,5 @@
 mod aside;
-mod comments;
+pub(crate) mod comments;
 mod downloads;
 pub(crate) mod jam;
 pub(crate) mod members;
@@ -18,6 +18,7 @@ mod title_bar;
 mod toasts;
 mod toolbar;
 pub(crate) mod tools;
+pub(crate) mod wallpaper;
 
 pub(crate) use aside::{
     Aside, VerseLook, code_header_line, code_verse, verse, verse_gap, verse_sizes,
@@ -41,6 +42,7 @@ pub use title_bar::traffic_lights;
 pub(crate) use title_bar::{Busy, TitleBar, TitleBarEvent, TitleBarOptions};
 pub use toasts::ToastStack;
 pub(crate) use toolbar::{Searchable, Tool, Toolbar, Tooled};
+pub(crate) use wallpaper::Wallpaper;
 
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 use gpui::Decorations;
