@@ -57,6 +57,8 @@ const APPLE: u32 = 0xfa2d48;
 const SUBSONIC: u32 = 0xffa31a;
 const JELLYFIN: u32 = 0x00a4dc;
 const PLEX: u32 = 0xe5a00d;
+/// Tidal's mark has no colour of its own, so a disc under it takes Tidal's black.
+const TIDAL_DISC: u32 = 0x000000;
 /// The brand colours of the scrobbling services' marks. ListenBrainz's mark is navy and orange
 /// and Libre.fm's orange with a red dot, so each takes the colour that holds on a dark page.
 const LASTFM: u32 = 0xd51007;
@@ -127,8 +129,27 @@ pub(crate) fn provider_brand(slug: &str, cx: &gpui::App) -> gpui::Hsla {
         "subsonic" => gpui::rgb(SUBSONIC).into(),
         "jellyfin" => gpui::rgb(JELLYFIN).into(),
         "plex" => gpui::rgb(PLEX).into(),
+        "soundcloud" => gpui::rgb(0xff5500).into(),
         _ => ui::ActiveTheme::theme(cx).foreground,
     }
+}
+
+/// The colour of a round badge under the mark drawn in white. Tidal's black stands in for the
+/// foreground its plain mark takes elsewhere.
+pub(crate) fn provider_disc(slug: &str, cx: &gpui::App) -> gpui::Hsla {
+    match slug {
+        "tidal" => gpui::rgb(TIDAL_DISC).into(),
+        _ => provider_brand(slug, cx),
+    }
+}
+
+/// Copies `text` to the clipboard and announces it with the Fluent `toast` key. A universal link
+/// still on its way is dropped, so it cannot overwrite this copy when it arrives.
+pub(crate) fn copy_text(text: impl Into<String>, toast: &'static str, cx: &mut gpui::App) {
+    let links = state::Sonora::global(cx).links.clone();
+    links.update(cx, |links, _| links.supersede_copy());
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.into()));
+    state::Toasts::show(state::Outcome::Done, toast, cx);
 }
 
 /// The foreground at `QUIET`, in place of the theme's grey for text over the ambient field:

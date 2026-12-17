@@ -7,7 +7,7 @@ use gpui::{Window, deferred, div};
 use input::{
     CloseWindow, MinimizeWindow, NavigateBack, NavigateForward, OpenAlbums, OpenArtists,
     OpenFilter, OpenHistory, OpenHome, OpenPlaylists, OpenRadio, OpenSearch, OpenSettings,
-    OpenSongs, Refresh, ShowMembers, ToggleComments, ToggleFullscreen, ToggleLyrics,
+    OpenSongs, Refresh, ShowMembers, Throttle as _, ToggleComments, ToggleFullscreen, ToggleLyrics,
     TogglePowerbar, ToggleQueue, ToggleSidebar, ToggleWindowFullscreen, ZoomWindow,
 };
 use music::features::Playcounts;
@@ -1446,8 +1446,11 @@ impl Render for Root {
         let viewport = window.viewport_size();
         let reach = f32::from(viewport.width.max(viewport.height));
         // Below `Room::Wide` the player keeps its controls where the player bar has them, so it
-        // only fades in, since a zoom would slide them off the bar's under the fade.
-        let grows = ui::Room::of(viewport.width).fits(ui::Room::Wide);
+        // only fades in, since a zoom would slide them off the bar's under the fade. A see-through
+        // window only fades it in too. The zoom is a layer, and a backdrop blurred into a layer
+        // already holds the window's alpha, which the layer then lays over the window once more,
+        // so the visualizer's band would stand darker until the zoom let go and then jump.
+        let grows = ui::Room::of(viewport.width).fits(ui::Room::Wide) && !dissolving;
         let zoom = (grows && zooming * SHELL_ZOOM * reach / 2. >= 0.5)
             .then_some(1. - SHELL_ZOOM * zooming);
         // A settled shell replays while something inside it redraws alone: the ambient field
@@ -1645,6 +1648,8 @@ impl Render for Root {
                 navigate(Destination::Library(LibraryTab::Playlists), cx)
             })
             .on_action(|_: &OpenRadio, _, cx| navigate(Destination::Radio, cx))
+            // A held toggle key would open and close its screen on every repeat.
+            .throttle_toggles()
             .on_action(cx.listener(|this, _: &Refresh, _, cx| this.refresh(cx)))
             .on_action(cx.listener(|this, _: &ToggleFullscreen, _, cx| this.toggle_fullscreen(cx)))
             .on_action(|_: &CloseWindow, window, _| window.remove_window())

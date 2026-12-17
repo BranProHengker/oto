@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 use gpui::Decorations;
 use gpui::accesskit::Role;
@@ -9,16 +11,18 @@ use gpui::{
 };
 use ui::TrafficLightControls;
 use ui::WindowControls;
-use ui::{ActiveTheme as _, Badge, Button, MenuItem, Picker, Popovers, Slots, Spin};
+use ui::{
+    ActiveTheme as _, Badge, Button, Menu, MenuItem, Picker, Popovers, Slots, Spin, SubmenuState,
+};
 
 use crate::chrome::SidebarRight;
 use crate::chrome::downloads::DownloadsButton;
 use crate::shared::cells;
 use i18n::t;
 use input::{Refresh, ToggleSidebar};
-use music::SignIn;
+use music::{Identity, SignIn};
 use router::{Destination, Navigation, Screen, SettingsPage, navigate, open_settings};
-use state::{AppSettings, Shelf, Sonora};
+use state::{AppSettings, Session, Shelf, Sonora};
 
 const SYSTEM_ZOOMS: bool = cfg!(target_os = "windows");
 /// The rule between the current screen's controls and the account and sidebar segment.
@@ -92,6 +96,8 @@ pub(crate) struct TitleBar {
     downloads: Entity<DownloadsButton>,
     /// The account menu's group, so it closes when another of the bar's menus opens.
     popovers: Popovers,
+    /// Submenu state for each connected provider that offers multiple accounts or channels.
+    providers: HashMap<&'static str, SubmenuState>,
 }
 
 impl EventEmitter<TitleBarEvent> for TitleBar {}
@@ -107,9 +113,12 @@ impl TitleBar {
         })
         .detach();
         cx.observe(&settings, |_, _, cx| cx.notify()).detach();
-        cx.observe(&Sonora::global(cx).session.clone(), |_, _, cx| cx.notify())
-            .detach();
-        Self {
+        cx.observe(&Sonora::global(cx).session.clone(), |this, _, cx| {
+            this.keep_provider_menus(cx);
+            cx.notify();
+        })
+        .detach();
+        let mut bar = Self {
             navigation,
             settings,
             options: TitleBarOptions::default(),
@@ -119,6 +128,25 @@ impl TitleBar {
             slots: Slots::new(HISTORY_GAP),
             downloads: cx.new(DownloadsButton::new),
             popovers: Popovers::default(),
+            providers: HashMap::new(),
+        };
+        bar.keep_provider_menus(cx);
+        bar
+    }
+
+    /// Keeps one submenu state for every provider whose sign-in reaches several accounts or
+    /// channels, and drops the states of providers that no longer do.
+    fn keep_provider_menus(&mut self, cx: &App) {
+        let slugs: Vec<&'static str> = Sonora::global(cx)
+            .session
+            .read(cx)
+            .providers()
+            .filter(|info| info.identities.len() > 1)
+            .map(|info| info.slug)
+            .collect();
+        self.providers.retain(|slug, _| slugs.contains(slug));
+        for slug in slugs {
+            self.providers.entry(slug).or_default();
         }
     }
 
@@ -249,12 +277,36 @@ impl TitleBar {
                 .iter()
                 .any(|option| matches!(option, SignIn::Anonymous))
         });
-        let account_items = || {
+        let mut submenus = false;
+        let account_items = {
             let mut items: Vec<MenuItem> = session
                 .read(cx)
                 .connected()
                 .map(|info| {
                     let slug = info.slug;
+                    if info.identities.len() > 1
+                        && let Some(state) = self.providers.get(slug).cloned()
+                    {
+                        submenus = true;
+                        let channels: Vec<MenuItem> = info
+                            .identities
+                            .iter()
+                            .map(|identity| identity_item(&session, slug, identity, info.active))
+                            .collect();
+                        return MenuItem::new(
+                            SharedString::from(format!("account-{slug}-group")),
+                            info.name,
+                        )
+                        .icon(crate::shared::provider_logo(slug))
+                        .selected(info.active)
+                        .submenu(
+                            Menu::new(SharedString::from(format!("account-{slug}-menu")))
+                                .w(Picker::REGULAR)
+                                .name(info.name)
+                                .items(channels),
+                            state,
+                        );
+                    }
                     let session = session.clone();
 
                     MenuItem::new(SharedString::from(format!("account-{slug}")), info.name)
@@ -320,10 +372,13 @@ impl TitleBar {
                 Picker::icon("account", &self.popovers, "icons/circle-user-round.svg")
                     .tooltip("tool-account")
                     .name(t!("tool-account"))
-                    .width(Picker::REGULAR)
+                    .width(match submenus {
+                        true => Picker::WIDE,
+                        false => Picker::REGULAR,
+                    })
                     .items(own)
                     .items(own_rule)
-                    .items(account_items())
+                    .items(account_items)
                     .item(MenuItem::separator("account-services"))
                     .item(
                         MenuItem::new("account-manage", t!("account-manage"))
@@ -584,6 +639,34 @@ fn dev_badge() -> impl IntoElement {
         .flex_none()
         .ml_1()
         .child(Badge::text(t!("app-dev-badge")))
+}
+
+/// The account menu row that makes the sign-in of `slug` act as `identity`, one of its accounts
+/// or channels, and opens the start screen once that changes who is listening. It is ticked
+/// only while `slug` is the account in use.
+fn identity_item(
+    session: &Entity<Session>,
+    slug: &'static str,
+    identity: &Identity,
+    in_use: bool,
+) -> MenuItem {
+    let session = session.clone();
+    let id = identity.account.id.clone();
+    let switches = !identity.active;
+    MenuItem::new(
+        SharedString::from(format!("account-{slug}-{id}")),
+        identity.account.name.clone(),
+    )
+    .selected(in_use && identity.active)
+    .on_click(move |_, _, cx| {
+        let before = session.read(cx).provider_slug();
+        let switched = session.update(cx, |session, cx| session.switch_identity(slug, &id, cx));
+        match switched {
+            Ok(()) if switches || session.read(cx).provider_slug() != before => open_startup(cx),
+            Ok(()) => {}
+            Err(error) => log::warn!("account: cannot switch the {slug} account: {error:#}"),
+        }
+    })
 }
 
 /// Opens the screen chosen as the startup page in Settings, where a newly switched provider lands.

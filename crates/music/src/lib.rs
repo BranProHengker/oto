@@ -57,6 +57,7 @@ pub mod tls;
 mod trim;
 pub mod trouble;
 pub mod unison;
+pub mod universal;
 pub mod vault;
 pub mod youtube;
 
@@ -1215,6 +1216,14 @@ pub struct AccountChoice {
     pub detail: Option<String>,
 }
 
+/// One account or channel a stored sign-in can act as without signing in again, and whether it
+/// is the one in use.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Identity {
+    pub account: AccountChoice,
+    pub active: bool,
+}
+
 /// What the choices in a `SignInPrompt::Accounts` are, which decides how the picker asks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AccountKind {
@@ -1344,6 +1353,19 @@ pub trait MusicProvider: Send + Sync {
     /// stores the choice, so a live session applies it once it is rebuilt.
     fn choose_library(&self, _library: Option<Library>) -> Result<()> {
         anyhow::bail!("this provider has no libraries")
+    }
+
+    /// Every account or channel the stored sign-in can act as without signing in again, such as
+    /// the channels of the Google accounts one browser session holds, with the one in use marked.
+    /// It reads what is stored and asks the service nothing. Empty for a sign-in that is one
+    /// identity.
+    fn identities(&self) -> Vec<Identity> {
+        Vec::new()
+    }
+    /// Keeps `id`, one of [`MusicProvider::identities`], as the identity the stored sign-in acts
+    /// as. It only stores the choice, so a live session applies it once it is rebuilt.
+    fn choose_identity(&self, _id: &str) -> Result<()> {
+        anyhow::bail!("this provider has no identities to choose from")
     }
 
     /// Forgets whatever the provider remembers about its last scan, so the next one reads

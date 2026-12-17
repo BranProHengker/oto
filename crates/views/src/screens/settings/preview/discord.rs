@@ -256,7 +256,7 @@ pub(in crate::screens::settings) fn preview(
     let provider_face = provider.map(|(slug, name, _)| Face::Provider {
         slug,
         name,
-        brand: provider_brand(slug, cx),
+        brand: crate::shared::provider_disc(slug, cx),
     });
     let face = match choice {
         DiscordBadge::Off => None,

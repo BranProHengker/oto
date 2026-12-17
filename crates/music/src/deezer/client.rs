@@ -262,6 +262,8 @@ pub struct Opened {
     /// an adjustment, and it lands within about a decibel of Apple's LUFS for the same
     /// recording.
     pub loudness: Option<Loudness>,
+    /// The `get_url` format Deezer served the stream in.
+    pub format: &'static str,
 }
 
 impl DeezerClient {
@@ -1119,12 +1121,12 @@ impl DeezerClient {
             });
 
         let license = self.inner.session.read().await.license_token.clone();
-        let formats: &[&str] = match effective_id.starts_with('-') {
+        let formats: &[&'static str] = match effective_id.starts_with('-') {
             true => &[UPLOAD_FORMAT],
             false => formats_from(quality),
         };
         let mut last = anyhow::anyhow!("no format was offered");
-        for format in formats {
+        for &format in formats {
             match self.stream_url(&license, token, format).await {
                 Ok(Some(url)) => {
                     log::debug!("deezer: {effective_id} streams as {format}");
@@ -1144,6 +1146,7 @@ impl DeezerClient {
                         effective_id,
                         duration,
                         loudness,
+                        format,
                     });
                 }
                 Ok(None) => last = anyhow::anyhow!("format {format} is not licensed"),
@@ -2067,6 +2070,13 @@ fn plan(options: &Value) -> usize {
         (false, true) => 2,
         (false, false) => 3,
     }
+}
+
+/// How a stream served as `format` is encoded, going by its level in `QUALITIES`. `None` for an
+/// upload, whose bit rate Deezer does not say.
+pub(crate) fn encoding(format: &str) -> Option<Encoding> {
+    let level = FORMATS.iter().position(|known| *known == format)?;
+    Some(QUALITIES.get(level)?.encoding)
 }
 
 /// The formats to try for a level, from its own down to the lowest.

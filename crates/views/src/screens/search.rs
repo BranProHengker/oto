@@ -1680,9 +1680,13 @@ impl Render for SearchView {
                 HitMenu::Playlist(hit) => {
                     playlist_menu(playlist_of(&hit, cx), self.playback.clone(), cx)
                 }
-                HitMenu::Artist(hit) => {
-                    artist_menu(artist_of(&hit, cx), self.playback.clone(), false, cx)
-                }
+                HitMenu::Artist(hit) => artist_menu(
+                    artist_of(&hit, cx),
+                    self.playback.clone(),
+                    false,
+                    self.track_menu.link_submenu(),
+                    cx,
+                ),
                 HitMenu::Station(listed) => station_menu(&listed, cx),
             };
 

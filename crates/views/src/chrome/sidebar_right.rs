@@ -23,11 +23,7 @@ pub(crate) struct SidebarRight {
     width: Pixels,
     open: bool,
     order: Vec<SideTab>,
-    /// Whether the sidebar still slides away after closing, so it keeps drawing until it is gone.
-    lingering: bool,
-    /// How many times the listener has opened or closed the sidebar. The page springs aside only
-    /// when this moves, so a window resize never sets the sidebar sliding.
-    slides: usize,
+    resize: super::SidebarResize,
 }
 
 impl SidebarRight {
@@ -90,8 +86,7 @@ impl SidebarRight {
             width,
             open,
             order,
-            lingering: false,
-            slides: 0,
+            resize: Default::default(),
         }
     }
 
@@ -100,24 +95,36 @@ impl SidebarRight {
     }
 
     pub(crate) fn slides(&self) -> usize {
-        self.slides
+        self.resize.slides
     }
 
-    /// Keeps a closed sidebar drawn while it slides away beside the page.
-    pub(crate) fn linger(&mut self, lingering: bool, cx: &mut Context<Self>) {
-        if self.lingering != lingering {
-            self.lingering = lingering;
+    /// Takes the width the workspace shows this frame, so the sidebar keeps drawing until a
+    /// slide or drag is over.
+    pub(crate) fn present(&mut self, shown: Pixels, target: Pixels, cx: &mut Context<Self>) {
+        if self.resize.present(shown, target, self.min_breadth()) {
             cx.notify();
         }
     }
 
-    /// How wide the sidebar is when it shows, whether or not it shows now.
-    pub(crate) fn breadth(&self) -> Pixels {
+    fn min_breadth(&self) -> Pixels {
+        if self.order.len() > 1 {
+            MIN_WIDTH * 2.
+        } else {
+            MIN_WIDTH
+        }
+    }
+
+    fn rest_breadth(&self) -> Pixels {
         if self.order.len() > 1 {
             self.width * 2.
         } else {
             self.width
         }
+    }
+
+    /// How wide the sidebar is when it shows, whether or not it shows now.
+    pub(crate) fn breadth(&self) -> Pixels {
+        self.resize.panel.unwrap_or_else(|| self.rest_breadth())
     }
 
     pub(crate) fn available(window: &Window) -> bool {
@@ -129,15 +136,9 @@ impl SidebarRight {
     }
 
     pub(crate) fn occupied_width(&self, window: &Window) -> Pixels {
-        match self.open && !self.order.is_empty() && Self::available(window) {
+        match Self::available(window) {
             false => Pixels::ZERO,
-            true => {
-                if self.order.len() > 1 {
-                    self.width * 2.
-                } else {
-                    self.width
-                }
-            }
+            true => self.reserved_width(),
         }
     }
 
@@ -145,20 +146,35 @@ impl SidebarRight {
     /// even while the window is too narrow to show it, so the left sidebar collapses first and
     /// stays collapsed when this one hides in turn.
     pub(crate) fn reserved_width(&self) -> Pixels {
-        match self.open && !self.order.is_empty() {
+        match self.is_open() {
             false => Pixels::ZERO,
-            true => {
-                if self.order.len() > 1 {
-                    self.width * 2.
-                } else {
-                    self.width
-                }
-            }
+            true => self.resize.drag.unwrap_or_else(|| self.rest_breadth()),
         }
     }
 
+    /// Ends an edge drag. One let go of at zero closes the sidebar and keeps its saved width,
+    /// and any other width is saved.
+    pub(crate) fn settle(&mut self, cx: &mut Context<Self>) {
+        let Some(width) = self.resize.drag.take() else {
+            return;
+        };
+        if width == Pixels::ZERO {
+            self.close(cx);
+        } else {
+            self.width = if self.order.len() > 1 {
+                width / 2.
+            } else {
+                width
+            }
+            .clamp(MIN_WIDTH, MAX_WIDTH);
+            self.persist(cx);
+            cx.notify();
+        }
+        cx.refresh_windows();
+    }
+
     pub(crate) fn toggle(&mut self, cx: &mut Context<Self>) {
-        self.slides += 1;
+        self.resize.slides += 1;
         if self.open && !self.order.is_empty() {
             self.close(cx);
         } else {
@@ -178,7 +194,7 @@ impl SidebarRight {
                 return;
             }
             if !self.open {
-                self.slides += 1;
+                self.resize.slides += 1;
             }
             self.order = vec![tab];
             self.open = true;
@@ -196,7 +212,7 @@ impl SidebarRight {
                 return;
             }
             if !self.open {
-                self.slides += 1;
+                self.resize.slides += 1;
             }
             self.order = vec![tab];
             self.open = true;
@@ -234,7 +250,7 @@ impl SidebarRight {
 
         if self.order.is_empty() || !self.open {
             if !self.open {
-                self.slides += 1;
+                self.resize.slides += 1;
             }
             self.order = vec![tab];
             self.open = true;
@@ -271,7 +287,7 @@ impl SidebarRight {
         self.queue_aside.update(cx, |aside, cx| aside.dismiss(cx));
         self.lyrics_aside.update(cx, |aside, cx| aside.dismiss(cx));
         if self.open {
-            self.slides += 1;
+            self.resize.slides += 1;
         }
         self.open = false;
         self.order.clear();
@@ -329,29 +345,24 @@ impl SidebarRight {
 
 impl Render for SidebarRight {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if (!self.is_open() && !self.lingering) || !Self::available(window) {
+        if !(self.is_open() && Self::available(window)) && self.resize.shown == Pixels::ZERO {
             return div().into_any_element();
         }
 
         let theme = *cx.theme();
         let foot = super::foot_radius(window, cx);
         let dual = self.order.len() > 1;
-        let total_width = if dual { self.width * 2. } else { self.width };
-        let min_w = if dual { MIN_WIDTH * 2. } else { MIN_WIDTH };
+        let min_w = self.min_breadth();
         let max_w = if dual { MAX_WIDTH * 2. } else { MAX_WIDTH };
 
-        Panel::new("sidebar-right", Side::Right, total_width)
-            .limits(min_w, max_w)
+        Panel::new("sidebar-right", Side::Right, self.breadth())
+            .limits(Pixels::ZERO, max_w)
             .reach(super::cap(min_w, max_w, MIN_CONTENT, window))
             .grip_above(super::Chrome::bottom(cx))
             .clears_neighbour_scrollbar()
-            .on_resize(cx.listener(|this, width: &Pixels, _, cx| {
-                if this.order.len() > 1 {
-                    this.width = (*width / 2.).clamp(MIN_WIDTH, MAX_WIDTH);
-                } else {
-                    this.width = (*width).clamp(MIN_WIDTH, MAX_WIDTH);
-                }
-                this.persist(cx);
+            .on_resize(cx.listener(move |this, width: &Pixels, _, cx| {
+                this.resize
+                    .drag_to(*width, this.rest_breadth(), Pixels::ZERO, min_w);
                 cx.notify();
             }))
             .when(!theme.transparent, |this| this.bg(theme.sidebar))

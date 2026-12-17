@@ -12,8 +12,8 @@ use music::{AccountChoices, SignIn, SignInPrompt};
 use router::{Destination, SettingsPage, navigate};
 use state::{Failure, Outcome, Scan, SessionState, Sonora, Toast, Toasts};
 use ui::{
-    ActiveTheme as _, Avatar, Button, ClippedText, HoverFade, Initials, LEADING, Modal, Radio,
-    Room, Skeleton, Text, Theme, mix,
+    ActiveTheme as _, Avatar, Button, ClippedText, HoverFade, Initials, LEADING, MenuItem, Modal,
+    Picker, Radio, Room, Skeleton, Text, Theme, mix,
 };
 
 use super::rows::{dashed, drill};
@@ -50,6 +50,9 @@ pub(super) type Press = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 pub(super) struct Account {
     slug: &'static str,
     name: &'static str,
+    /// The accounts or channels the stored sign-in can act as, which the card's switch menu
+    /// lists once there are two.
+    identities: Vec<music::Identity>,
     options: Vec<SignIn>,
     web_sign_in: bool,
     stored: bool,
@@ -670,6 +673,7 @@ impl SettingsView {
             .map(|info| Account {
                 slug: info.slug,
                 name: info.name,
+                identities: info.identities,
                 options: info.options,
                 web_sign_in: info.web_sign_in,
                 stored: info.stored && !info.guest,
@@ -763,6 +767,7 @@ impl SettingsView {
         let Account {
             slug,
             name,
+            identities,
             options,
             web_sign_in,
             stored,
@@ -778,11 +783,38 @@ impl SettingsView {
             (false, true) => Some(t!("settings-provider-signed-in")),
             (false, false) => None,
         };
+        let channels = identities.len() > 1;
+        let identity = identities
+            .iter()
+            .find(|identity| identity.active)
+            .map(|identity| SharedString::from(identity.account.name.clone()));
+        let status = match (status, identity.filter(|_| channels)) {
+            (Some(status), Some(label)) => Some(t!(
+                "settings-provider-status-account",
+                status = &status,
+                account = &label
+            )),
+            (status, _) => status,
+        };
         let offer = match (cancel, stored) {
             (true, _) => Offer::Cancel(self.cancel_button(slug, cx)),
-            (false, true) => Offer::Choice {
-                leave: Some(self.sign_out_button(slug, slug, pending, cx)),
-            },
+            (false, true) => {
+                let accounts = channels.then(|| {
+                    // only the account in use ticks the channel it acts as
+                    let identities = identities
+                        .into_iter()
+                        .map(|identity| music::Identity {
+                            active: active && identity.active,
+                            ..identity
+                        })
+                        .collect();
+                    self.accounts_picker(slug, identities, pending, cx)
+                });
+                Offer::Choice {
+                    tools: accounts.into_iter().collect(),
+                    leave: Some(self.sign_out_button(slug, slug, pending, cx)),
+                }
+            }
             (false, false) => Offer::SignIn(t!("settings-provider-sign-in")),
         };
         let press: Option<Press> = match (cancel, stored, active) {
@@ -855,7 +887,10 @@ impl SettingsView {
             name: t!("login-guest-title"),
             status,
             alert: false,
-            offer: Offer::Choice { leave },
+            offer: Offer::Choice {
+                tools: Vec::new(),
+                leave,
+            },
             press: press.filter(|_| !pending),
             error: None,
             place,
@@ -897,6 +932,45 @@ impl SettingsView {
                 this.session
                     .update(cx, |session, cx| session.forget(slug, cx));
             }))
+            .into_any_element()
+    }
+
+    /// The chevron that opens the menu of `identities` the account `slug` reaches, to switch the
+    /// one sign-in to another of its accounts or channels.
+    fn accounts_picker(
+        &self,
+        slug: &'static str,
+        identities: Vec<music::Identity>,
+        pending: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = *cx.theme();
+        let identities = identities.into_iter().map(|identity| {
+            let id = identity.account.id;
+            MenuItem::new(
+                SharedString::from(format!("identity-{slug}-{id}")),
+                identity.account.name,
+            )
+            .selected(identity.active)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.popovers.close();
+                this.chosen = Some(slug);
+                let switched = this
+                    .session
+                    .update(cx, |session, cx| session.switch_identity(slug, &id, cx));
+                if let Err(error) = switched {
+                    log::warn!("settings: cannot switch the {slug} account: {error:#}");
+                }
+                cx.notify();
+            }))
+        });
+
+        Picker::icon(slug, &self.popovers, "icons/chevron-down.svg")
+            .tooltip("settings-provider-accounts")
+            .name(t!("settings-provider-accounts"))
+            .tint(theme.muted_foreground)
+            .disabled(pending)
+            .items(identities)
             .into_any_element()
     }
 
@@ -1291,9 +1365,12 @@ fn line(theme: &Theme, step: Text) -> Pixels {
 
 /// What a service card ends with.
 pub(super) enum Offer {
-    /// The card is a choice between accounts, with the sign out button at its end when there
-    /// is an account to leave.
-    Choice { leave: Option<AnyElement> },
+    /// The card is a choice between accounts, with any switcher and the sign out button at its end
+    /// when there is an account to leave.
+    Choice {
+        tools: Vec<AnyElement>,
+        leave: Option<AnyElement>,
+    },
     /// A quiet word, as "Sign in", for a service with no account yet. The card's own click
     /// answers it.
     SignIn(SharedString),
@@ -1387,15 +1464,21 @@ impl RenderOnce for ProviderCard {
             (false, false) => (theme.secondary.opacity(hover), theme.border),
         };
         let trailing = match offer {
-            Offer::Choice { leave } => div()
+            Offer::Choice { tools, leave } => div()
                 .flex()
-                .justify_center()
-                .w(theme.metrics.control_small)
-                .opacity(match active {
-                    true => 1.,
-                    false => hover,
-                })
-                .children(leave.filter(|_| active || hover > 0.))
+                .items_center()
+                .child(
+                    div()
+                        .flex()
+                        .justify_center()
+                        .w(theme.metrics.control_small)
+                        .opacity(match active {
+                            true => 1.,
+                            false => hover,
+                        })
+                        .children(leave.filter(|_| active || hover > 0.)),
+                )
+                .children(tools)
                 .into_any_element(),
             Offer::SignIn(hint) => div()
                 .text_size(theme.text(Text::Label))

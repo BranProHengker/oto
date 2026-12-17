@@ -12,12 +12,13 @@ use async_trait::async_trait;
 use rodio::Source as _;
 use serde::{Deserialize, Serialize};
 
-use crate::deezer::client::DeezerClient;
+use crate::deezer::client::{self, DeezerClient};
 use crate::deezer::{Stream, Striped};
 use crate::engine::{self, Fetch, Loudness};
+use crate::ranged;
 use crate::stream::Reader;
 use crate::vault::{Recording, Shelf};
-use crate::{Ask, PlaybackConfig, PlaybackEvents, PlaybackFactory, Player};
+use crate::{Ask, Encoding, PlaybackConfig, PlaybackEvents, PlaybackFactory, Player};
 
 /// A track downloading and decrypting, and how long and how loud Deezer says it is.
 #[derive(Clone)]
@@ -25,6 +26,7 @@ pub struct Loaded {
     stream: Stream,
     duration: Option<Duration>,
     loudness: Option<Loudness>,
+    encoding: Option<Encoding>,
 }
 
 pub struct Factory {
@@ -62,6 +64,9 @@ struct Facts {
     effective_id: String,
     duration_s: Option<u64>,
     lufs: Option<f32>,
+    /// The `get_url` format the kept stream was served in. Missing from what an older Oto
+    /// kept.
+    format: Option<String>,
 }
 
 impl Deezer {
@@ -84,6 +89,10 @@ impl Deezer {
             .ok()?;
         log::debug!("playback: {id} started from the vault");
         Some(Loaded {
+            encoding: facts
+                .format
+                .as_deref()
+                .and_then(|format| encoding(format, &stream)),
             stream,
             duration: facts.duration_s.map(Duration::from_secs),
             loudness: facts.lufs.map(|lufs| Loudness { lufs, peak: None }),
@@ -120,6 +129,7 @@ impl Fetch for Deezer {
                     effective_id: opened.effective_id.clone(),
                     duration_s: opened.duration.map(|duration| duration.as_secs()),
                     lufs: opened.loudness.map(|loudness| loudness.lufs),
+                    format: Some(opened.format.to_owned()),
                 };
                 shelf.keep(
                     id,
@@ -134,6 +144,7 @@ impl Fetch for Deezer {
             .primed()
             .await?;
         Ok(Loaded {
+            encoding: encoding(opened.format, &stream),
             stream,
             duration: opened.duration,
             loudness: opened.loudness,
@@ -146,6 +157,10 @@ impl Fetch for Deezer {
 
     fn loudness(&self, loaded: &Loaded) -> Option<Loudness> {
         loaded.loudness
+    }
+
+    fn encoding(&self, loaded: &Loaded) -> Option<Encoding> {
+        loaded.encoding
     }
 
     async fn downloaded(&self, loaded: &Loaded) {
@@ -188,5 +203,19 @@ impl Fetch for Deezer {
             );
         }
         Some(decoder)
+    }
+}
+
+/// How a stream served as `format` is encoded. A FLAC file's bit depth and rate are read from
+/// its own header, since a hi-res one comes at any rate up to its level's.
+fn encoding(format: &str, stream: &Stream) -> Option<Encoding> {
+    match client::encoding(format)? {
+        Encoding::Flac { .. } => {
+            let (depth, rate) = stream
+                .with(|_, spool| ranged::flac_format(spool))
+                .flatten()?;
+            Some(Encoding::Flac { depth, rate })
+        }
+        lossy => Some(lossy),
     }
 }

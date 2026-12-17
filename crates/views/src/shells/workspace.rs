@@ -93,6 +93,8 @@ impl Workspace {
         let sidebar_right = cx.new(|cx| SidebarRight::new(queue.clone(), playback.clone(), cx));
         let player_bar = cx.new(|cx| PlayerBar::new(playback.clone(), queue, cx));
         let settings = Sonora::global(cx).settings.clone();
+        cx.observe(&sidebar, |_, _, cx| cx.notify()).detach();
+        cx.observe(&sidebar_right, |_, _, cx| cx.notify()).detach();
         cx.observe(&settings, |_, _, cx| cx.notify()).detach();
 
         Self {
@@ -201,10 +203,14 @@ impl Shell for Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !cx.has_active_drag() {
+            self.sidebar.update(cx, |sidebar, cx| sidebar.settle(cx));
+            self.sidebar_right
+                .update(cx, |sidebar, cx| sidebar.settle(cx));
+        }
         let reserved = self.sidebar_right.read(cx).reserved_width();
         self.sidebar
             .update(cx, |sidebar, cx| sidebar.adapt(reserved, window, cx));
-        let overlay_width = self.sidebar.read(cx).overlay_width();
         // Each sidebar beside the page slides out and back, and the page gives way as it goes.
         let left_target = self.sidebar.read(cx).occupied_width();
         let right_target = self.sidebar_right.read(cx).occupied_width(window);
@@ -214,19 +220,24 @@ impl Render for Workspace {
         let right = self
             .right_slide
             .follow(right_target, right_slides, window, cx);
+        self.sidebar
+            .update(cx, |sidebar, cx| sidebar.present(left, left_target, cx));
+        self.sidebar_right
+            .update(cx, |sidebar, cx| sidebar.present(right, right_target, cx));
+        // In narrow windows the same spring moves the overlay without resizing the page.
+        let overlay = self.sidebar.read(cx).overlays();
+        let (left, left_target, overlay_width) = match overlay {
+            true => (Pixels::ZERO, Pixels::ZERO, left),
+            false => (left, left_target, Pixels::ZERO),
+        };
         let left_breadth = self.sidebar.read(cx).breadth();
         let right_breadth = self.sidebar_right.read(cx).breadth();
         // While a sidebar slides the page fills the sheet on every frame and is laid out again
         // at its width, as it is while the window is resized, so it never jumps or runs under a
         // sidebar.
         let place = move |this: Div| this.left(-overlay_width).right_0();
-        self.sidebar
-            .update(cx, |sidebar, cx| sidebar.linger(left > Pixels::ZERO, cx));
-        self.sidebar_right
-            .update(cx, |sidebar, cx| sidebar.linger(right > Pixels::ZERO, cx));
         Chrome::publish((left, left_target), (right, right_target), reserved, cx);
         let covered = self.sidebar_right.read(cx).covers_content(window);
-        let overlay = self.sidebar.read(cx).overlays();
         let bar_height = PlayerBar::height(window, cx);
         // Under a translucent bar the row, the sheet and the sidebars reach the window's bottom
         // corners, so each rounds the corner it meets.
@@ -250,7 +261,7 @@ impl Render for Workspace {
         // window's foot. Pages pad against the corners the sheet lands with, and only the frame
         // drawn here rounds along with a slide.
         let beside = |shown: Pixels, breadth: Pixels| match breadth > Pixels::ZERO {
-            true => shown / breadth,
+            true => (shown / breadth).min(1.),
             false => 0.,
         };
         let left_beside = |shown: Pixels| match overlay_width > Pixels::ZERO {
@@ -258,8 +269,8 @@ impl Render for Workspace {
             false => beside(shown, left_breadth),
         };
         Chrome::set_sheet(
-            left_beside(left_target),
-            beside(right_target, right_breadth),
+            f32::from(left_target > Pixels::ZERO),
+            f32::from(right_target > Pixels::ZERO),
             underlap,
             cx,
         );
@@ -275,7 +286,7 @@ impl Render for Workspace {
         // closed one hides itself and takes no space at all. A sliding one keeps its
         // full width and shows only the part that has slid out, nothing on the frame a slide
         // starts from, and is cached on either side so a slide never rebuilds what it moves.
-        let sidebar = match overlay || (left == Pixels::ZERO && left_target == Pixels::ZERO) {
+        let sidebar = match overlay || (left == Pixels::ZERO && !self.sidebar.read(cx).is_open()) {
             true => self.sidebar.clone().into_any_element(),
             false => slid(
                 self.sidebar
@@ -290,7 +301,7 @@ impl Render for Workspace {
         // The right one is cached out at rest too, laid out as its panel lays itself out, so
         // the page scrolling beside it or the lyrics sheet redrawing inside it leaves the rest of
         // it be. Its render reads the player bar's overlap, whose change refreshes the window.
-        let sidebar_right = match right == Pixels::ZERO && right_target == Pixels::ZERO {
+        let sidebar_right = match right == Pixels::ZERO && !self.sidebar_right.read(cx).is_open() {
             true => self.sidebar_right.clone().into_any_element(),
             false => slid(
                 self.sidebar_right

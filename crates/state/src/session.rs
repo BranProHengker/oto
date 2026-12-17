@@ -99,6 +99,9 @@ pub struct ProviderInfo {
     pub stored: bool,
     /// Whether what is stored is an anonymous session rather than an account.
     pub guest: bool,
+    /// The accounts or channels the stored sign-in can act as without signing in again, the
+    /// one in use marked. A switch between them is offered once there are two.
+    pub identities: Vec<music::Identity>,
     pub active: bool,
     pub pending: bool,
     pub error: Option<Failure>,
@@ -160,11 +163,13 @@ impl Session {
         io: Io,
         cx: &mut Context<Self>,
     ) -> Self {
-        let remembered = settings.read(cx).provider().to_string();
+        let remembered = settings.read(cx).provider().map(str::to_owned);
         let local_folders = settings.read(cx).local_folders().to_vec();
-        let active = providers
-            .iter()
-            .position(|provider| provider.slug() == remembered);
+        let active = remembered.as_deref().and_then(|remembered| {
+            providers
+                .iter()
+                .position(|provider| provider.slug() == remembered)
+        });
         let local_playback = local_provider.playback_factory();
         let mut session = Self {
             state: SessionState::SignedOut,
@@ -268,10 +273,9 @@ impl Session {
     }
 
     pub fn providers(&self) -> impl Iterator<Item = ProviderInfo> + '_ {
-        self.providers
-            .iter()
-            .enumerate()
-            .map(|(index, provider)| ProviderInfo {
+        self.providers.iter().enumerate().map(|(index, provider)| {
+            let stored = provider.stored();
+            ProviderInfo {
                 slug: provider.slug(),
                 name: provider.name(),
                 options: provider.sign_in_options(),
@@ -279,15 +283,20 @@ impl Session {
                 // on Linux, and only a provider that signs in with cookies is worth it.
                 web_sign_in: provider.web_sign_in().is_some() && webview::supported(),
                 protected: provider.protected(),
-                stored: provider.stored(),
+                stored,
                 guest: provider.stored_guest(),
+                identities: match stored {
+                    true => provider.identities(),
+                    false => Vec::new(),
+                },
                 active: self.active == Some(index),
                 pending: self.awaiting == Some(index),
                 error: match &self.error {
                     Some((failed, failure)) if *failed == index => Some(failure.clone()),
                     _ => None,
                 },
-            })
+            }
+        })
     }
 
     /// The providers with an account stored. A stored guest session is not an account, so it is
@@ -358,6 +367,44 @@ impl Session {
         self.release(cx);
         self.active = Some(index);
         self.restore(cx);
+    }
+
+    /// Makes the stored sign-in of `slug` act as its identity `id`, and opens that account.
+    /// One already in use is rebuilt around the new identity. Fails while another sign-in is
+    /// under way or when the choice cannot be kept, and leaves the session as it was.
+    pub fn switch_identity(
+        &mut self,
+        slug: &str,
+        id: &str,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<()> {
+        if self.is_pending() {
+            anyhow::bail!("another sign-in is under way");
+        }
+        let Some(provider) = self
+            .providers
+            .iter()
+            .find(|provider| provider.slug() == slug)
+            .cloned()
+        else {
+            anyhow::bail!("no provider goes by {slug}");
+        };
+        let current = provider
+            .identities()
+            .iter()
+            .any(|identity| identity.active && identity.account.id == id);
+        if !current {
+            provider.choose_identity(id)?;
+        }
+        let in_use = self.provider_slug() == Some(slug);
+        let signed_in = matches!(self.state, SessionState::SignedIn(_));
+        match (in_use, current) {
+            (true, true) if signed_in => {}
+            (true, true) => self.reload(cx),
+            (true, false) => self.reload(cx),
+            (false, _) => self.switch(slug, cx),
+        }
+        Ok(())
     }
 
     pub fn provider_name(&self) -> Option<&'static str> {
@@ -579,9 +626,9 @@ impl Session {
         Ok(())
     }
 
-    /// Opens the active provider's stored sign-in. One that cannot be opened hands over to the
-    /// next provider with an account stored and then to a guest session, so the sign-in page
-    /// comes up only when there is nothing at all to carry on with.
+    /// Opens the active provider's stored sign-in. With no provider remembered the sign-in page
+    /// comes up. An account that cannot be opened hands over to the next provider with an
+    /// account stored and then to a guest session.
     pub fn restore(&mut self, cx: &mut Context<Self>) {
         if self.is_pending() {
             return;
@@ -625,10 +672,11 @@ impl Session {
     }
 
     /// Moves past a provider whose stored sign-in did not open, to the next provider with an
-    /// account stored, or failing that to a guest session. The provider keeps its error for the
-    /// settings page, and a toast says it could not sign back in, or that the provider invalidated
-    /// the session when it refused the stored sign-in outright. With nowhere to go the
-    /// session ends the way it always did, on the sign-in page.
+    /// account stored, or failing that to a guest session. A provider with nothing stored only
+    /// hands over to another stored account, since there was no account to lose. The provider
+    /// keeps its error for the settings page, and a toast says it could not sign back in, or that
+    /// the provider invalidated the session when it refused the stored sign-in outright. With
+    /// nowhere to go the session ends on the sign-in page.
     fn fall_back(&mut self, failed: usize, error: Option<&Error>, cx: &mut Context<Self>) {
         let provider = self.providers[failed].clone();
         self.passed.push(failed);
@@ -638,12 +686,14 @@ impl Session {
             .enumerate()
             .find(|(index, provider)| provider.stored() && !self.passed.contains(index))
             .map(|(index, _)| index);
+        let lost_account = error.is_some() || provider.stored();
         let guest = self
             .providers
             .iter()
             .enumerate()
             .find(|(index, provider)| {
-                !self.passed.contains(index)
+                lost_account
+                    && !self.passed.contains(index)
                     && provider
                         .sign_in_options()
                         .iter()
@@ -989,6 +1039,9 @@ impl Session {
         if let Some(index) = self.remaining() {
             self.active = Some(index);
             self.restore(cx);
+        } else {
+            self.settings
+                .update(cx, |settings, cx| settings.set_provider(None, cx));
         }
     }
 
@@ -1077,7 +1130,7 @@ impl Session {
         self.passed.clear();
         let slug = self.providers[index].slug();
         self.settings.update(cx, |settings, cx| {
-            settings.set_provider(slug, cx);
+            settings.set_provider(Some(slug), cx);
         });
         self.catalog = Some(self.streaming_catalog(session.api.clone()));
         self.client = Some(session.api);

@@ -1877,6 +1877,20 @@ impl Render for FullscreenView {
                 .top_0()
                 .left_0()
             })
+            .when_some(leaving.filter(|_| self.panel.is_none()), |this, left| {
+                let at = self.panel_bounds.get();
+                let origin = at.origin - self.root_origin.get();
+                this.child(
+                    div()
+                        .absolute()
+                        .left(origin.x)
+                        .top(origin.y)
+                        .w(at.size.width)
+                        .h(at.size.height)
+                        .opacity(left)
+                        .child(self.aside.clone()),
+                )
+            })
             .children(behind)
             .child({
                 let column = staged.then(|| {
@@ -1981,21 +1995,6 @@ impl Render for FullscreenView {
                         .children(between)
                         .children(column),
                 }
-            })
-            // A panel the pill closed fades out where it stood while the cover takes the middle.
-            .when_some(leaving.filter(|_| self.panel.is_none()), |this, left| {
-                let at = self.panel_bounds.get();
-                let origin = at.origin - self.root_origin.get();
-                this.child(
-                    div()
-                        .absolute()
-                        .left(origin.x)
-                        .top(origin.y)
-                        .w(at.size.width)
-                        .h(at.size.height)
-                        .opacity(left)
-                        .child(self.aside.clone()),
-                )
             })
             // The panel's floating buttons stand over it here, above the visualizer and the band
             // over it, which would otherwise cover and blur them.
