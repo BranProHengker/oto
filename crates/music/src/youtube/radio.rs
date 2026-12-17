@@ -32,23 +32,6 @@ pub(crate) async fn station(
     next(api, body, from).await
 }
 
-/// The song as its own watch panel lists it, which names each of its artists and its album
-/// where the player answers with one author and no album. `None` when the panel leaves it out.
-pub(crate) async fn listed(api: &YtMusic, video_id: &str) -> Result<Option<Track>> {
-    let body = json!({
-        "videoId": video_id,
-        "enablePersistentPlaylistPanel": true,
-        "isAudioOnly": true,
-    });
-    let (tracks, _) = next(api, body, None).await?;
-    Ok(tracks.into_iter().find(|track| {
-        track
-            .id
-            .as_deref()
-            .is_some_and(|id| crate::IdKind::of(id) == crate::IdKind::Provider(video_id))
-    }))
-}
-
 /// The radio YouTube Music starts from a whole collection, paged like `station`. `seed` is the
 /// radio's playlist id: `RDAMPL` before a playlist's or an album's own id, or the `RDEM…` id an
 /// artist page offers.
