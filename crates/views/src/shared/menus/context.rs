@@ -3,9 +3,7 @@ use std::rc::Rc;
 use gpui::prelude::*;
 use gpui::{App, ClickEvent, Entity, Pixels, SharedString, Window, div, px};
 use i18n::t;
-use music::features::{
-    FolderEdits, PlaylistVisibility, PublicService, Radio, ServerShares, SmartPlaylists,
-};
+use music::features::{PlaylistVisibility, PublicService, Radio, ServerShares, SmartPlaylists};
 use music::universal::Lookup;
 use music::{Album, GenreItem, MediaKind, Playlist, RadioSeed, SavedArtist, SongRef, Track};
 use router::{Destination, navigate};

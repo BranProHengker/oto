@@ -24,7 +24,7 @@ use ui::{Artwork, HoverFade, Menu, MenuItem, Picker, Popover, Popovers, Text, ta
 
 use super::Tick;
 use crate::screens::settings::SettingsView;
-use crate::shared::{provider_brand, provider_logo};
+use crate::shared::provider_logo;
 
 /// The face Discord's cards are set in here.
 const FONT: &str = "Inter";
