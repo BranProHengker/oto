@@ -74,7 +74,6 @@ impl Rows {
 pub(crate) struct Picks {
     id: &'static str,
     title: &'static str,
-    action: Option<Button>,
     vacancy: &'static str,
     rows: Rows,
     playback: Entity<Playback>,
@@ -101,7 +100,6 @@ impl Picks {
         Self {
             id,
             title: "",
-            action: None,
             vacancy: "",
             rows: Rows::Tracks(tracks),
             playback,
@@ -130,7 +128,6 @@ impl Picks {
         Self {
             id,
             title: "",
-            action: None,
             vacancy: "",
             rows: Rows::Mixed(items),
             playback,
@@ -145,11 +142,6 @@ impl Picks {
             on_context_menu: None,
             on_start: None,
         }
-    }
-
-    pub(crate) fn action(mut self, action: Option<Button>) -> Self {
-        self.action = action;
-        self
     }
 
     pub(crate) fn title(mut self, key: &'static str) -> Self {
@@ -256,7 +248,6 @@ impl RenderOnce for Picks {
                             .flex()
                             .items_center()
                             .gap_1()
-                            .when_some(self.action, |row, action| row.child(action))
                             // As tall as the title's line and at the bottom of the header with
                             // it, so the arrows centre on the title.
                             .h(heading_line(window, cx))

@@ -267,22 +267,20 @@ pub(crate) fn sticky_header(
     let inset = cx.theme().metrics.inset;
     let rise = stage.rise(window, cx);
     let heights = hero.fold_heights(window, cx);
-    let above = inset + rise;
+    let resting = heights.resting(inset + rise);
     let scroll = bar.read(cx).offset() - bar.read(cx).presentation().y;
     if bar.read(cx).presentation().y != Pixels::ZERO {
         window.request_animation_frame();
     }
-    let start = (above - heights.pad).max(Pixels::ZERO);
-    let expanded = heights.rest + above - start;
     let snap = !ui::motion::animates(cx);
-    let fold = Fold::at(scroll, start, expanded, heights.compact, snap);
-    let span = Fold::span(start, expanded, heights.compact);
+    let fold = Fold::at(scroll, resting.start, resting.height, heights.compact, snap);
+    let span = Fold::span(resting.start, resting.height, heights.compact);
     let sides = Chrome::sides(Pixels::ZERO, window, cx);
     let room = div()
         .px(inset)
         .child(stage.room(heights.rest))
         .into_any_element();
-    let overlay = StickyHero::new(hero, fold, above - start, bar, sides).into_any_element();
+    let overlay = StickyHero::new(hero, fold, resting.above, bar, sides).into_any_element();
     Sticky {
         room,
         hero: overlay,

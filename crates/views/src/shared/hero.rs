@@ -538,12 +538,6 @@ impl PageHero {
 
     /// Leaves the clickable cover undrawn while the cover viewer shows it, so the viewer's copy
     /// reads as this one lifted off the page and set back down.
-    /// Keeps the available cover visible until the replacement has decoded.
-    pub(crate) fn cover_preview(mut self, preview: Option<String>) -> Self {
-        self.cover_preview = preview.filter(|url| Some(url) != self.cover.as_ref());
-        self
-    }
-
     pub(crate) fn cover_away(mut self, away: bool) -> Self {
         self.cover_away = away;
         self
@@ -590,14 +584,6 @@ impl PageHero {
     /// right edge in the reverse order, so the first of them, Play, ends the row there.
     pub(crate) fn action(mut self, action: impl IntoElement) -> Self {
         self.actions.push(action.into_any_element());
-        self
-    }
-
-    /// Adds each of `actions` the way `action` does, in order. An `Option` adds its button
-    /// when it holds one.
-    pub(crate) fn actions<E: IntoElement>(mut self, actions: impl IntoIterator<Item = E>) -> Self {
-        self.actions
-            .extend(actions.into_iter().map(IntoElement::into_any_element));
         self
     }
 
