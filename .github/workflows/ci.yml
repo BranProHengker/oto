@@ -169,7 +169,7 @@ jobs:
         continue-on-error: true
         uses: ./.github/actions/sign
         with:
-          file: target/${{ matrix.target }}/release/sonora.exe
+          file: target/${{ matrix.target }}/release/oto.exe
           artifact: unsigned-exe-${{ matrix.target }}
           policy: test-signing
           api-token: ${{ env.SIGNPATH_API_TOKEN }}
@@ -182,8 +182,8 @@ jobs:
           set -euo pipefail
           mkdir -p dist
           case "$RUNNER_OS" in
-            Windows) cp "target/$TARGET/release/sonora.exe" "dist/sonora-${GITHUB_SHA:0:7}-$TARGET.exe" ;;
-            *)       cp "target/$TARGET/release/sonora" "dist/sonora-${GITHUB_SHA:0:7}-$TARGET" ;;
+            Windows) cp "target/$TARGET/release/oto.exe" "dist/oto-${GITHUB_SHA:0:7}-$TARGET.exe" ;;
+            *)       cp "target/$TARGET/release/oto" "dist/oto-${GITHUB_SHA:0:7}-$TARGET" ;;
           esac
 
       - name: install Inno Setup
@@ -200,7 +200,7 @@ jobs:
           SONORA_SETUP: ${{ matrix.setup }}
         run: |
           $env:SONORA_VERSION = "0.0.0"
-          $env:SONORA_EXE = (Resolve-Path "target/$env:TARGET/release/sonora.exe").Path
+          $env:SONORA_EXE = (Resolve-Path "target/$env:TARGET/release/oto.exe").Path
           $env:SONORA_DIST = (Resolve-Path "dist").Path
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "scripts/windows/sonora.iss"
 
