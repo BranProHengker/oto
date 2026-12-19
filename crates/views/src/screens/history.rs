@@ -1,8 +1,6 @@
 use gpui::accesskit::Role;
 use gpui::prelude::*;
-use gpui::{
-    AnyElement, App, Context, Entity, Pixels, Render, ScrollHandle, SharedString, Window, div,
-};
+use gpui::{App, Context, Entity, Pixels, Render, ScrollHandle, SharedString, Window, div};
 use i18n::t;
 use music::Track;
 use state::{History, HistoryState, Playback, Sonora};
@@ -123,7 +121,7 @@ impl HistoryView {
         }
     }
 
-    fn header(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn header(&self, cx: &mut Context<Self>) -> PageHero {
         let (count, duration) = {
             let history = self.history.read(cx);
             let tracks = history.tracks();
@@ -141,20 +139,17 @@ impl HistoryView {
             .when(Stage::shown(cx), PageHero::shadowed)
             .eyebrow(t!("kind-playlist"))
             .meta(strip)
-            .actions(
-                div().flex().items_center().child(
-                    Button::new("clear-history")
-                        .outline()
-                        .icon("icons/trash-2.svg")
-                        .label(t!("history-clear"))
-                        .disabled(count == 0)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.clearing = true;
-                            cx.notify();
-                        })),
-                ),
+            .action(
+                Button::new("clear-history")
+                    .outline()
+                    .icon("icons/trash-2.svg")
+                    .label(t!("history-clear"))
+                    .disabled(count == 0)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.clearing = true;
+                        cx.notify();
+                    })),
             )
-            .into_any_element()
     }
 
     fn confirmation(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -212,21 +207,31 @@ impl Render for HistoryView {
             self.table.set_width(width, cx);
         }
 
+        let sticky = page::sticky_header(
+            &self.scrollbar,
+            Stage::backdrop(&self.scrollbar).accent(),
+            self.header(cx),
+            window,
+            cx,
+        );
         let viewport = match framed {
             true => page::past_border(page::viewport(&self.scrollbar, inset, window, cx)),
             false => page::viewport(&self.scrollbar, inset, window, cx),
-        };
+        }
+        .covered_top(sticky.covered);
         self.table
             .update(cx, |table, _| table.set_viewport(viewport));
 
         let note = self.note(cx);
         let page = Scroller::new("history-page", &self.scrollbar)
             .bottom_inset(crate::chrome::Chrome::track_bottom(cx))
-            .top_inset(page::below_head(window, cx))
+            .top_inset(sticky.compact + page::below_head(window, cx))
             .map(|page| crate::chrome::Chrome::sides(Pixels::ZERO, window, cx).pad(page))
             .pt(inset)
             .pb(inset)
-            .child(Stage::new(self.header(cx), &self.scrollbar).accent())
+            .snap_past(sticky.span)
+            .overlay(sticky.hero)
+            .child(sticky.room)
             .child(page::bleed(table(&self.table), framed, cx))
             .when_some(note, |this, note| {
                 this.child(

@@ -13,13 +13,14 @@ pub use client::SubsonicClient;
 pub use lyrics::SubsonicLyrics;
 
 use crate::features::{
-    CollectionRadio, Downloads, Keeps, PlainDownloads, Playcounts, PlaylistCovers, PlaylistOrder,
-    PlaylistVisibility, Radio, RadioStations, ServerShares, SmartPlaylists, Transcodes,
+    CollectionRadio, Downloads, Keeps, PlainDownloads, Playcounts, PlaylistArrival, PlaylistCovers,
+    PlaylistOrder, PlaylistVisibility, Radio, RadioStations, ServerShares, SmartPlaylists,
+    Transcodes,
 };
 use crate::subsonic::playback::Factory;
 use crate::{
-    Catalog, Features, Library, MusicApi as _, MusicProvider, PlaybackFactory, ProviderSession,
-    RadioSeed, Shape, SignIn,
+    Arrival, Catalog, Features, Library, MusicApi as _, MusicProvider, PlaybackFactory,
+    ProviderSession, RadioSeed, Shape, SignIn,
 };
 
 /// The name the provider and its lyrics source go by. It is saved in settings and in the lyrics
@@ -134,6 +135,7 @@ fn features(client: &Arc<SubsonicClient>, covers: bool, smart: bool, shares: boo
         .with::<dyn CollectionRadio>(client.clone())
         .with::<dyn PlaylistOrder>(client.clone())
         .with::<dyn PlaylistVisibility>(client.clone())
+        .fact(PlaylistArrival(Arrival::OldestFirst))
         .with::<dyn RadioStations>(client.clone())
         .with_if::<dyn PlaylistCovers>(covers, || client.clone())
         .with_if::<dyn SmartPlaylists>(smart, || client.clone())

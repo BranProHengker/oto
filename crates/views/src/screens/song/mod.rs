@@ -279,7 +279,7 @@ impl SongView {
             .when_some(view_cover, |hero, on_cover| hero.on_cover_click(on_cover))
             .eyebrow(t!("song-eyebrow"))
             .meta(meta)
-            .actions(actions)
+            .action(actions)
             .explicit(track.explicit)
             .drag_start(move |event, window, cx| {
                 window.prevent_default();
@@ -336,7 +336,9 @@ impl SongView {
 
         let mut likers = self.likers(track, cx);
         let beside = spare >= rems(LIKERS).to_pixels(window.rem_size()) + gap;
+        // The row spans the hero's line, so the likers beside the buttons take what is left.
         let row = div()
+            .w_full()
             .flex()
             .flex_wrap()
             .items_center()

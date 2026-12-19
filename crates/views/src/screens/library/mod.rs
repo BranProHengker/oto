@@ -750,7 +750,7 @@ impl LibraryView {
         .into_any_element()
     }
 
-    fn header(&self, cx: &Context<Self>) -> AnyElement {
+    fn header(&self, cx: &Context<Self>) -> PageHero {
         let state = self.tracks().read(cx);
         let delegate = state.delegate();
         let kept = delegate.kept();
@@ -805,7 +805,7 @@ impl LibraryView {
             .when(Stage::shown(cx), PageHero::shadowed)
             .eyebrow(eyebrow)
             .meta(strip)
-            .actions(
+            .action(
                 div()
                     .flex()
                     .items_center()
@@ -833,7 +833,6 @@ impl LibraryView {
                         .ok();
                     })
             })
-            .into_any_element()
     }
 
     fn play(&mut self, display: usize, cx: &mut Context<Self>) {
@@ -1410,13 +1409,33 @@ impl Render for LibraryView {
                 local::unconfigured("configure-local-folder", cx).into_any_element()
             }
             (section, Mode::List) if section.listing() => {
+                let sticky = page::sticky_header(
+                    &self.scrollbar,
+                    Stage::backdrop(&self.scrollbar).accent(),
+                    self.header(cx),
+                    window,
+                    cx,
+                );
+                let covered = sticky.covered;
+                self.table(self.section).set_viewport(
+                    match framed {
+                        true => {
+                            page::past_border(page::viewport(&self.scrollbar, inset, window, cx))
+                        }
+                        false => page::viewport(&self.scrollbar, inset, window, cx),
+                    }
+                    .covered_top(covered),
+                    cx,
+                );
                 Scroller::new("library-page", &self.scrollbar)
                     .bottom_inset(crate::chrome::Chrome::track_bottom(cx))
-                    .top_inset(page::below_head(window, cx))
+                    .top_inset(sticky.compact + page::below_head(window, cx))
                     .map(|page| crate::chrome::Chrome::sides(Pixels::ZERO, window, cx).pad(page))
                     .pt(inset)
                     .pb(inset)
-                    .child(Stage::new(self.header(cx), &self.scrollbar).accent())
+                    .snap_past(sticky.span)
+                    .overlay(sticky.hero)
+                    .child(sticky.room)
                     .child(self.listed(framed, cx))
                     .when_some(note, |this, note| this.child(note))
                     .into_any_element()

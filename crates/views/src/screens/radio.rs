@@ -193,7 +193,7 @@ impl RadioView {
     }
 
     /// The page's hero, with New station and, once there are stations, Export beside it.
-    fn header(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn header(&self, cx: &mut Context<Self>) -> PageHero {
         let count = self.stations.read(cx).stations().len();
         let exportable = self.stations.read(cx).any();
 
@@ -202,7 +202,7 @@ impl RadioView {
             .accent()
             .when(Stage::shown(cx), PageHero::shadowed)
             .meta(HeroMetaStrip::new().text(t!("count-stations", count = count)))
-            .actions(
+            .action(
                 div()
                     .flex()
                     .items_center()
@@ -226,7 +226,6 @@ impl RadioView {
                         )
                     }),
             )
-            .into_any_element()
     }
 
     /// What stands in for the stations when there are none to show, or `None` while they load.
@@ -400,10 +399,18 @@ impl Render for RadioView {
             self.width = width;
             self.table.set_width(width, cx);
         }
+        let sticky = page::sticky_header(
+            &self.scrollbar,
+            Stage::backdrop(&self.scrollbar).accent().pb(inset),
+            self.header(cx),
+            window,
+            cx,
+        );
         let viewport = match framed {
             true => page::past_border(page::viewport(&self.scrollbar, inset, window, cx)),
             false => page::viewport(&self.scrollbar, inset, window, cx),
-        };
+        }
+        .covered_top(sticky.covered);
         self.table
             .update(cx, |table, _| table.set_viewport(viewport));
 
@@ -434,15 +441,13 @@ impl Render for RadioView {
 
         let page = Scroller::new("radio-page", &self.scrollbar)
             .bottom_inset(Chrome::track_bottom(cx))
-            .top_inset(page::below_head(window, cx))
+            .top_inset(sticky.compact + page::below_head(window, cx))
             .map(|page| crate::chrome::Chrome::sides(Pixels::ZERO, window, cx).pad(page))
             .pt(inset)
             .pb(inset)
-            .child(
-                Stage::new(self.header(cx), &self.scrollbar)
-                    .accent()
-                    .pb(inset),
-            )
+            .snap_past(sticky.span)
+            .overlay(sticky.hero)
+            .child(sticky.room)
             .child(stations)
             .when_some(note, |this, note| {
                 this.child(

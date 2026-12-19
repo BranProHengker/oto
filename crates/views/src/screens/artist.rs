@@ -410,7 +410,7 @@ impl ArtistView {
             .when(listeners.is_some() || followers.is_some(), |hero| {
                 hero.meta(artist_meta(listeners, followers))
             })
-            .actions(actions)
+            .action(actions)
             .circle()
             .into_any_element()
     }

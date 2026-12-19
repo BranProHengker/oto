@@ -94,6 +94,18 @@ pub fn bar_surface<E: Styled>(element: E, cx: &App) -> E {
         .backdrop_tint(tint, fill)
 }
 
+/// Styles chrome pinned over a page's scrolling content, a table's head or a page's compact
+/// header. An opaque window takes a context menu's material, and a see-through one the player
+/// bar's, since the menu's would read solid there. The caller asks `blurring` first. Chrome that
+/// fades in fades its opacity rather than the blur's width: the renderer steps between blur passes
+/// as a width grows, while the opacity mixes one blurred copy in evenly.
+pub fn pinned_glass<E: Styled>(element: E, cx: &App) -> E {
+    match cx.theme().transparent {
+        true => bar_surface(element, cx),
+        false => popover_surface(element, cx),
+    }
+}
+
 /// Blurs what is behind an element by the glass width and nothing more, for a hover fill
 /// that is already translucent. Only hovers that float over real content go through it;
 /// on flat paint the blur shows nothing, so those stay plain fills. The caller asks

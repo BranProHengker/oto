@@ -19,7 +19,7 @@ use i18n::t;
 use crate::artwork::{PREFETCH_REACH, Prefetch, artwork_epoch};
 use crate::drag::{Edge, drop_gap, drop_marker, picked_gap_sits};
 use crate::filters::FilterChange;
-use crate::glass::{bar_surface, blurring, popover_surface};
+use crate::glass::{blurring, pinned_glass};
 use crate::input::SelectAll;
 use crate::menu::{Menu, MenuItem};
 use crate::metrics::{Metrics, Text, snapped, text_width};
@@ -1021,6 +1021,8 @@ pub struct Toggle {
 pub struct Viewport {
     pub top: Pixels,
     pub height: Pixels,
+    /// Sticky chrome already excluded from height, in the scrollbar's coordinates.
+    pub covered_top: Pixels,
     /// The band at the bottom of the viewport that chrome such as a see-through player bar
     /// covers. Rows under it are still drawn but a keyboard step scrolls them out from under it.
     pub covered: Pixels,
@@ -1038,9 +1040,18 @@ impl Viewport {
                 true => height,
                 false => window.viewport_size().height,
             },
+            covered_top: Pixels::ZERO,
             covered: Pixels::ZERO,
             // A top above the table's own is how far the page above it still reaches down.
             lead: (-top).max(Pixels::ZERO),
+        }
+    }
+
+    /// Marks the top `covered_top` pixels as hidden under sticky chrome above the table.
+    pub fn covered_top(self, covered_top: Pixels) -> Self {
+        Self {
+            covered_top: covered_top.max(Pixels::ZERO),
+            ..self
         }
     }
 
@@ -1800,6 +1811,11 @@ impl<S: TableSource> TableState<S> {
         if let Some(bar) = &self.bar {
             bar.read(cx).sync();
         }
+        // The page around the table placed its own chrome, a pinned header among it, from the
+        // scroll before the jump, so it draws again from where the jump landed.
+        if scroll.offset().y != before {
+            window.request_animation_frame();
+        }
     }
 
     fn height(&self, head: Pixels, row: Pixels, count: usize) -> Pixels {
@@ -2093,12 +2109,7 @@ impl<S: TableSource> TableState<S> {
             .h(head)
             .when_else(
                 blurring(cx),
-                // The menu material is nearly opaque, so a see-through window takes the
-                // player bar's surface instead and the head stays as clear as the page.
-                |this| match theme.transparent {
-                    true => bar_surface(this, cx),
-                    false => popover_surface(this, cx),
-                },
+                |this| pinned_glass(this, cx),
                 |this| this.bg(theme.table_head),
             )
             .rounded_tl(top.top_left)
@@ -3052,7 +3063,8 @@ impl<S: TableSource> Render for TableState<S> {
         div()
             .when_some(self.bar.clone(), |this, bar| {
                 let scroll = bar.read(cx).scroll().clone();
-                let covered = self.viewport.covered;
+                let covered_top = head + self.viewport.covered_top;
+                let covered_bottom = self.viewport.covered;
                 this.on_children_prepainted(move |bounds, _, cx| {
                     let marker = playing_slot.and_then(|slot| {
                         bounds.first().map(|bounds| {
@@ -3060,8 +3072,8 @@ impl<S: TableSource> Render for TableState<S> {
                                 bounds.top() - masked - scroll.bounds().top() - scroll.offset().y;
                             crate::RowMarker {
                                 center: top + head + row * (slot as f32 + 0.5),
-                                covered_top: head,
-                                covered_bottom: covered,
+                                covered_top,
+                                covered_bottom,
                             }
                         })
                     });

@@ -92,7 +92,7 @@ const LAG_LEAST: Pixels = px(0.05);
 const LAG_STALL: f32 = 0.064;
 /// Below this a blur is not worth a layer of its own. The smallest `HAZE_STEP` falls under it,
 /// since a quarter of a pixel cannot be seen and every distinct blur costs a whole layer.
-const HAZE_LEAST: Pixels = px(0.3);
+pub(super) const HAZE_LEAST: Pixels = px(0.3);
 /// The step a row's blur is rounded to. Neighbouring rows that land on the same step share one
 /// offscreen layer in the renderer, where each distinct blur costs a layer of its own.
 const HAZE_STEP: Pixels = px(0.25);
@@ -447,6 +447,12 @@ pub(crate) struct Aside {
     settled: Vec<bool>,
     /// The same for the frame before, which the scroll handle's bounds describe.
     was_settled: Vec<bool>,
+    /// The last instrumental break drawn playing, for seeing its dots out when left early.
+    interlude_stand: Option<super::interlude::Stand>,
+    /// When the currently playing instrumental break first appeared on screen.
+    interlude_since: Option<(usize, std::time::Instant)>,
+    /// A break left early while the sheet watched, still animating its dots out.
+    interlude_cut: Option<(super::interlude::Stand, std::time::Instant)>,
 }
 
 /// What a render of the panel found it could not measure yet, which the layout of the same frame
@@ -588,6 +594,9 @@ impl Aside {
             unlaid: false,
             settled: Vec::new(),
             was_settled: Vec::new(),
+            interlude_stand: None,
+            interlude_since: None,
+            interlude_cut: None,
         }
     }
 
@@ -2075,6 +2084,37 @@ impl Aside {
                     rendered.push(adrift(pack, translation, false, window));
                 }
 
+                if code_sheet.is_none() {
+                    if let Some(stand) = self.interlude_stand.take() {
+                        if instrumental_line == Some(stand.line) {
+                            self.interlude_stand = Some(stand);
+                        } else if stand.left_early(position, singing) {
+                            self.interlude_cut = Some((stand, std::time::Instant::now()));
+                        }
+                    }
+                    if let Some(active) = instrumental_line {
+                        if self
+                            .interlude_cut
+                            .as_ref()
+                            .is_some_and(|(stand, _)| stand.line == active)
+                        {
+                            self.interlude_cut = None;
+                        }
+                        if self
+                            .interlude_since
+                            .is_none_or(|(line_idx, _)| line_idx != active)
+                        {
+                            self.interlude_since = Some((active, std::time::Instant::now()));
+                        }
+                    } else {
+                        self.interlude_since = None;
+                    }
+                } else {
+                    self.interlude_stand = None;
+                    self.interlude_since = None;
+                    self.interlude_cut = None;
+                }
+
                 for (index, line) in lines.iter().enumerate() {
                     let seek = line.start;
                     let gap = instrumental_gap_before(lines, index);
@@ -2099,85 +2139,152 @@ impl Aside {
                     };
                     let haze = |depth: f32| clearing(verse_touch, depth);
                     if has_instrumental && !(code_sheet.is_some() && index == 0) {
-                        let notes_row = rendered.len();
-                        self.settled.push(false);
-                        if singing && instrumental_line == Some(index) {
-                            window.request_animation_frame();
-                        }
-                        let notes_along = viewport_along(&scroll, notes_row, view, drag.downward);
-                        let notes_drift = self.dragged(notes_row, notes_along, drag);
-                        drifting |= notes_drift.is_some();
-                        let notes_translation = presentation + notes_drift.unwrap_or_default();
-                        let softness = match (hazing && instrumental_line != Some(index), unlaid) {
-                            (true, true) => clearing(notes_touch, 1.),
-                            (true, false) => clearing(
-                                notes_touch,
-                                viewport_haze(&scroll, notes_row, view, blur, notes_translation),
-                            ),
-                            (false, _) => 0.,
-                        };
                         let break_active = instrumental_line == Some(index);
-                        let glyphs = match &code_sheet {
-                            Some(sheet) => code_token_row(
-                                &sheet.interlude,
-                                break_active,
-                                instrumental_has_passed,
-                                singing && break_active,
-                                instrumental_progress,
-                                Voice::Lead,
-                                &sung,
-                            )
-                            .font_family(CODE_FONT)
-                            .text_size(verse * CODE_SCALE)
-                            .px(verse_pad)
-                            .pl(verse_pad + verse * 1.1)
-                            .py(verse * VERSE_PADDING)
-                            .rounded(theme.radius)
-                            .when(notes_touch.warmth > 0., |this| {
-                                this.bg(theme.table_hover.opacity(notes_touch.warmth))
-                            }),
-                            None => instrumental_row(
-                                instrumental_progress,
-                                instrumental_has_passed,
-                                verse,
-                                &theme,
-                            )
-                            .px(verse_pad)
-                            .rounded(theme.radius)
-                            .when(notes_touch.warmth > 0., |this| {
-                                this.bg(theme.table_hover.opacity(notes_touch.warmth))
-                            }),
+                        let interlude = if code_sheet.is_none() {
+                            if break_active {
+                                let shown = self
+                                    .interlude_since
+                                    .filter(|(line_idx, _)| *line_idx == index)
+                                    .map(|(_, at)| at.elapsed())
+                                    .unwrap_or_default();
+                                let span = instrumental_start..line.start;
+                                let item = super::interlude::Interlude {
+                                    span: span.clone(),
+                                    position,
+                                    shown,
+                                    moving: animations,
+                                    cut: None,
+                                };
+                                self.interlude_stand = Some(super::interlude::Stand {
+                                    line: index,
+                                    span,
+                                    position,
+                                    shown,
+                                    drawn: std::time::Instant::now(),
+                                });
+                                (!item.over()).then_some(item)
+                            } else if let Some((stand, at)) = &self.interlude_cut
+                                && stand.line == index
+                            {
+                                let item = stand.cut(at.elapsed());
+                                if !item.over() {
+                                    Some(item)
+                                } else {
+                                    self.interlude_cut = None;
+                                    None
+                                }
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
                         };
-                        let notes = div()
-                            .id(("instrumental", index))
-                            .role(Role::Button)
-                            .aria_label(t!("lyrics-instrumental-break"))
-                            .when(break_active, |this| this.aria_selected(true))
-                            .w_full()
-                            .flex()
-                            .cursor_pointer()
-                            .child(glyphs)
-                            .when(notes_touch.depth > 0., |this| {
-                                this.layer_scale(1. - (1. - PRESSED) * notes_touch.depth)
-                            })
-                            .on_hover(cx.listener(move |this, over: &bool, _, cx| {
-                                this.set_hovered(Warm::Break(index), *over, cx)
-                            }))
-                            .on_mouse_down(
-                                gpui::MouseButton::Left,
-                                cx.listener(move |this, _, _, cx| {
-                                    this.press_verse(Warm::Break(index), true, cx)
+                        if code_sheet.is_some() || interlude.is_some() {
+                            let notes_row = rendered.len();
+                            self.settled.push(false);
+                            if animations
+                                && ((singing && break_active)
+                                    || interlude.as_ref().is_some_and(|item| {
+                                        item.cut.is_some()
+                                            || item.shown < super::interlude::Interlude::ENTRANCE
+                                    }))
+                            {
+                                window.request_animation_frame();
+                            }
+                            let notes_along =
+                                viewport_along(&scroll, notes_row, view, drag.downward);
+                            let notes_drift = self.dragged(notes_row, notes_along, drag);
+                            drifting |= notes_drift.is_some();
+                            let notes_translation = presentation + notes_drift.unwrap_or_default();
+                            let softness = match (hazing && !break_active, unlaid) {
+                                (true, true) => clearing(notes_touch, 1.),
+                                (true, false) => clearing(
+                                    notes_touch,
+                                    viewport_haze(
+                                        &scroll,
+                                        notes_row,
+                                        view,
+                                        blur,
+                                        notes_translation,
+                                    ),
+                                ),
+                                (false, _) => 0.,
+                            };
+                            let mut shut = Pixels::ZERO;
+                            let glyphs = match (&code_sheet, interlude) {
+                                (Some(sheet), _) => code_token_row(
+                                    &sheet.interlude,
+                                    break_active,
+                                    instrumental_has_passed,
+                                    singing && break_active,
+                                    instrumental_progress,
+                                    Voice::Lead,
+                                    &sung,
+                                )
+                                .font_family(CODE_FONT)
+                                .text_size(verse * CODE_SCALE)
+                                .px(verse_pad)
+                                .pl(verse_pad + verse * 1.1)
+                                .py(verse * VERSE_PADDING)
+                                .rounded(theme.radius)
+                                .when(notes_touch.warmth > 0., |this| {
+                                    this.bg(theme.table_hover.opacity(notes_touch.warmth))
                                 }),
-                            )
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.seek_verse(notes_row, instrumental_start, cx);
-                            }))
-                            .when(softness > 0., |this| this.opacity(1. - VEIL * softness))
-                            .map(|this| match stepped(blur * softness) {
-                                soft if soft > HAZE_LEAST => this.blur(soft),
-                                _ => this,
-                            });
-                        rendered.push(adrift(notes, notes_translation, false, window));
+                                (None, Some(interlude)) => {
+                                    let open = interlude.open();
+                                    let whole =
+                                        line_height + verse * VERSE_PADDING * 2. + phrase_gap;
+                                    let room = (whole - phrase_gap) * open;
+                                    shut = phrase_gap * (1. - open);
+                                    interlude
+                                        .dots(
+                                            verse,
+                                            room,
+                                            sung.mirrored,
+                                            sung.karaoke,
+                                            window,
+                                            &theme,
+                                        )
+                                        .px(verse_pad)
+                                        .rounded(theme.radius)
+                                        .when(notes_touch.warmth > 0., |this| {
+                                            this.bg(theme.table_hover.opacity(notes_touch.warmth))
+                                        })
+                                }
+                                (None, None) => unreachable!(),
+                            };
+                            let notes = div()
+                                .id(("instrumental", index))
+                                .role(Role::Button)
+                                .aria_label(t!("lyrics-instrumental-break"))
+                                .when(break_active, |this| this.aria_selected(true))
+                                .when(shut > Pixels::ZERO, |this| this.mb(-shut))
+                                .w_full()
+                                .flex()
+                                .cursor_pointer()
+                                .child(glyphs)
+                                .when(notes_touch.depth > 0., |this| {
+                                    this.layer_scale(1. - (1. - PRESSED) * notes_touch.depth)
+                                })
+                                .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                                    this.set_hovered(Warm::Break(index), *over, cx)
+                                }))
+                                .on_mouse_down(
+                                    gpui::MouseButton::Left,
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.press_verse(Warm::Break(index), true, cx)
+                                    }),
+                                )
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.seek_verse(notes_row, instrumental_start, cx);
+                                }))
+                                .when(softness > 0., |this| this.opacity(1. - VEIL * softness))
+                                .map(|this| match stepped(blur * softness) {
+                                    soft if soft > HAZE_LEAST => this.blur(soft),
+                                    _ => this,
+                                });
+                            rendered.push(adrift(notes, notes_translation, false, window));
+                        }
                     }
 
                     let row = rendered.len();
@@ -5919,7 +6026,7 @@ fn swept(
     }
 }
 
-fn progress_between(
+pub(super) fn progress_between(
     start: std::time::Duration,
     end: std::time::Duration,
     position: std::time::Duration,
@@ -6153,7 +6260,7 @@ fn viewport_along(scroll: &ScrollHandle, row: usize, view: Bounds<Pixels>, downw
 }
 
 /// A row's blur rounded to the nearest `HAZE_STEP`.
-fn stepped(blur: Pixels) -> Pixels {
+pub(super) fn stepped(blur: Pixels) -> Pixels {
     HAZE_STEP * (blur / HAZE_STEP).round()
 }
 
@@ -6192,33 +6299,6 @@ fn background_line_singing(
     position: std::time::Duration,
 ) -> bool {
     !line_active && position >= line.start && line.sung_end().is_some_and(|end| position < end)
-}
-
-fn instrumental_row(progress: f32, past: bool, verse: Pixels, theme: &ui::Theme) -> Div {
-    let note_size = verse * 1.;
-    div()
-        .flex()
-        .items_center()
-        .gap_2()
-        .py(verse * 0.45)
-        .children((0..3).map(|index| {
-            let note_progress = (progress * 3. - index as f32).clamp(0., 1.);
-            let tint = match past {
-                true => quiet(theme).opacity(PAST),
-                false => mix(quiet(theme).opacity(AHEAD), theme.primary, note_progress),
-            };
-            div()
-                .size(note_size)
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(
-                    svg()
-                        .path(icons::path("icons/music-2.svg"))
-                        .size(note_size)
-                        .text_color(tint),
-                )
-        }))
 }
 
 fn wordless(key: &'static str, icon: &'static str) -> gpui::AnyElement {

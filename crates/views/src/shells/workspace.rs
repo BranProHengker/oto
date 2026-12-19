@@ -16,7 +16,7 @@ use ui::{
 
 use crate::chrome::{
     AppNotice, Chrome, PlayerBar, SidebarLeft, SidebarRight, SwipeCue, TitleBarOptions, foot_fade,
-    sheet_frame,
+    sheet_cuts, sheet_edge,
 };
 use crate::shells::Shell;
 
@@ -553,6 +553,10 @@ impl Render for Workspace {
                                                 .opacity(scrim),
                                         )
                                     })
+                                    // The corners are cut before the header, whose veil blurs
+                                    // what lies under it and would read the window unpainted
+                                    // past their curve.
+                                    .child(sheet_cuts(corners, cx))
                                     // The header comes last, so it paints over the page and
                                     // the scrim, and spans the same width the page does
                                     // beneath an overlaid sidebar.
@@ -568,7 +572,7 @@ impl Render for Workspace {
                                 this.child(foot_fade(band, bar_height, ground, window, cx))
                             })
                             .child(self.swipe_cue.clone())
-                            .child(sheet_frame(corners, edges, cx)),
+                            .child(sheet_edge(corners, edges, cx)),
                     )
                     .child(sidebar_right)
                     .when(overlay, |this| this.child(self.sidebar.clone())),

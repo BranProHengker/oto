@@ -77,11 +77,12 @@ impl Tracks for DetailTracks {
         )
     }
 
-    /// Your own playlist's songs come in the order its provider says. Anyone else's playlist is
-    /// in its curator's order, and an album's never by when they were added.
+    /// The songs of a playlist the listener fills by hand come in the order its provider says.
+    /// Anyone else's playlist is in its curator's order, a smart playlist in its rules' order,
+    /// and an album's never by when they were added.
     fn arrival(&self, cx: &App) -> Option<Arrival> {
         let detail = self.0.read(cx);
-        if detail.kind() != Some(Collection::Playlist) || !detail.playlist()?.owned {
+        if detail.kind() != Some(Collection::Playlist) || !detail.playlist()?.takes_tracks() {
             return None;
         }
         let shelf = Shelf::of(detail.id()?);
@@ -472,7 +473,7 @@ impl DetailView {
         page::restore(&self.settings.clone(), &self.table, &key, cx);
     }
 
-    fn header(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
+    fn header(&self, window: &Window, cx: &Context<Self>) -> PageHero {
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         let header = self.detail.read(cx).header();
@@ -614,7 +615,7 @@ impl DetailView {
             .when_some(view_cover, |hero, on_cover| hero.on_cover_click(on_cover))
             .eyebrow(eyebrow)
             .meta(strip)
-            .actions(actions)
+            .action(actions)
             .drag_start(move |event, window, cx| {
                 window.prevent_default();
                 view.update(cx, |this, cx| {
@@ -623,7 +624,6 @@ impl DetailView {
                 })
                 .ok();
             })
-            .into_any_element()
     }
 
     /// Opens the album's or the playlist's `large` cover in the viewer.
@@ -934,10 +934,24 @@ impl Render for DetailView {
             self.table.set_width(width, cx);
         }
 
+        let header = self.detail.read(cx).header();
+        let cover = header.map(|header| header.cover.clone());
+        let backdrop = Stage::backdrop(&self.scrollbar).map(|stage| match cover {
+            Some(None) => stage,
+            cover => stage.cover(cover.flatten(), None),
+        });
+        let sticky = page::sticky_header(
+            &self.scrollbar,
+            backdrop,
+            self.header(window, cx),
+            window,
+            cx,
+        );
         let viewport = match framed {
             true => page::past_border(page::viewport(&self.scrollbar, inset, window, cx)),
             false => page::viewport(&self.scrollbar, inset, window, cx),
-        };
+        }
+        .covered_top(sticky.covered);
         self.table
             .update(cx, |table, _| table.set_viewport(viewport));
 
@@ -962,7 +976,6 @@ impl Render for DetailView {
             weak.update(cx, |_, cx| cx.notify()).ok();
         });
         let rails = self.recommended(window, &notify, cx);
-        let stage = self.stage(window, cx);
         let release_at = self
             .detail
             .read(cx)
@@ -982,11 +995,13 @@ impl Render for DetailView {
                 Scroller::new("detail-page", &self.scrollbar)
                     .hold()
                     .bottom_inset(crate::chrome::Chrome::track_bottom(cx))
-                    .top_inset(page::below_head(window, cx))
+                    .top_inset(sticky.compact + page::below_head(window, cx))
                     .map(|page| crate::chrome::Chrome::sides(Pixels::ZERO, window, cx).pad(page))
                     .pt(inset)
                     .pb(inset)
-                    .child(stage)
+                    .snap_past(sticky.span)
+                    .overlay(sticky.hero)
+                    .child(sticky.room)
                     .when_some(countdown, |this, pill| {
                         this.child(div().flex().px(inset).pb_6().child(pill))
                     })
@@ -1009,18 +1024,6 @@ impl Render for DetailView {
 }
 
 impl DetailView {
-    /// The hero with its cover washed down to its colours behind it. The banner's room is kept
-    /// while the header loads, so the skeleton stands where the hero will, and a header with no
-    /// cover goes without.
-    fn stage(&self, window: &Window, cx: &Context<Self>) -> Stage {
-        let header = self.detail.read(cx).header();
-        let cover = header.map(|header| header.cover.clone());
-        Stage::new(self.header(window, cx), &self.scrollbar).map(|stage| match cover {
-            Some(None) => stage,
-            cover => stage.cover(cover.flatten(), None),
-        })
-    }
-
     /// The page an album or a playlist shows instead of its header and its table when it cannot
     /// be read: the No connection state as soon as the network is gone, whatever rows this page
     /// happens to hold, and the failure of its own load otherwise. A downloaded album or

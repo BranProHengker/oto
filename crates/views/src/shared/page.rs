@@ -1,7 +1,8 @@
 use std::collections::HashMap;
+use std::ops::Range;
 
 use gpui::prelude::*;
-use gpui::{App, Div, Entity, Pixels, Window, div, px};
+use gpui::{AnyElement, App, Div, Entity, Pixels, Window, div, px};
 
 use state::{AppSettings, FilterValue, Playback};
 use ui::ActiveTheme as _;
@@ -11,6 +12,8 @@ use ui::{
 
 use crate::chrome::Chrome;
 use crate::shared::cells;
+use crate::shared::hero::PageHero;
+use crate::shared::stage::{Fold, Stage, StickyHero};
 use crate::shared::tracks::{self, TrackSource};
 
 /// The width of the border around a framed table, which starts its rows this much lower than
@@ -236,4 +239,55 @@ pub(crate) fn viewport(
     let visible = scroll.bounds().size.height;
 
     Viewport::measured(scrolled(scroll) - inset - hero, visible, window).covered(Chrome::bottom(cx))
+}
+
+/// The parts a pinned, folding hero hands to a `Scroller`-backed page.
+pub(crate) struct Sticky {
+    /// The static backdrop + reserved hero room laid as the first child of the scroller.
+    pub(crate) room: AnyElement,
+    /// The hero pinned in the scroller's `.overlay(...)`, folding with the scroll.
+    pub(crate) hero: AnyElement,
+    /// How many pixels down the viewport the sticky header covers right now.
+    pub(crate) covered: Pixels,
+    /// The scrollbar's top inset under the compact header (and table head if any).
+    pub(crate) compact: Pixels,
+    /// The scroll band the scroller glides past instead of resting half-folded inside.
+    pub(crate) span: Range<Pixels>,
+}
+
+/// Builds a pinned folding header for a `Scroller`-backed page so `stage` and `hero` share one
+/// fold measurement and snap band.
+pub(crate) fn sticky_header(
+    bar: &Entity<Scrollbar>,
+    stage: Stage,
+    hero: PageHero,
+    window: &Window,
+    cx: &App,
+) -> Sticky {
+    let inset = cx.theme().metrics.inset;
+    let rise = stage.rise(window, cx);
+    let heights = hero.fold_heights(window, cx);
+    let above = inset + rise;
+    let scroll = bar.read(cx).offset() - bar.read(cx).presentation().y;
+    if bar.read(cx).presentation().y != Pixels::ZERO {
+        window.request_animation_frame();
+    }
+    let start = (above - heights.pad).max(Pixels::ZERO);
+    let expanded = heights.rest + above - start;
+    let snap = !ui::motion::animates(cx);
+    let fold = Fold::at(scroll, start, expanded, heights.compact, snap);
+    let span = Fold::span(start, expanded, heights.compact);
+    let sides = Chrome::sides(Pixels::ZERO, window, cx);
+    let room = div()
+        .px(inset)
+        .child(stage.room(heights.rest))
+        .into_any_element();
+    let overlay = StickyHero::new(hero, fold, above - start, bar, sides).into_any_element();
+    Sticky {
+        room,
+        hero: overlay,
+        covered: fold.covered,
+        compact: heights.compact,
+        span,
+    }
 }

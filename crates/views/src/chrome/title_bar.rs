@@ -277,7 +277,6 @@ impl TitleBar {
                 .iter()
                 .any(|option| matches!(option, SignIn::Anonymous))
         });
-        let mut submenus = false;
         let account_items = {
             let mut items: Vec<MenuItem> = session
                 .read(cx)
@@ -287,7 +286,6 @@ impl TitleBar {
                     if info.identities.len() > 1
                         && let Some(state) = self.providers.get(slug).cloned()
                     {
-                        submenus = true;
                         let channels: Vec<MenuItem> = info
                             .identities
                             .iter()
@@ -372,10 +370,9 @@ impl TitleBar {
                 Picker::icon("account", &self.popovers, "icons/circle-user-round.svg")
                     .tooltip("tool-account")
                     .name(t!("tool-account"))
-                    .width(match submenus {
-                        true => Picker::WIDE,
-                        false => Picker::REGULAR,
-                    })
+                    // a row that opens a submenu carries a tick and a chevron beside the
+                    // provider's name, so the menu widens just enough for them
+                    .fit()
                     .items(own)
                     .items(own_rule)
                     .items(account_items)

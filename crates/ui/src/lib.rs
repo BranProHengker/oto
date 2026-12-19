@@ -94,7 +94,8 @@ pub use filters::{
 pub use flight::{Flight, Zoom};
 pub use form::{FORM_CONTEXT, Field, Form, NextField, PreviousField, Submit, step_focus};
 pub use glass::{
-    GLASS_BLUR, GLASS_FILL, bar_surface, blurring, frost, glass, popover_fill, popover_surface,
+    GLASS_BLUR, GLASS_FILL, bar_surface, blurring, frost, glass, pinned_glass, popover_fill,
+    popover_surface,
 };
 pub use glide::{Glide, ScrollPosition, scrolling};
 pub use hint::Hint;
@@ -125,7 +126,7 @@ pub use motion::{
     Entrance, Fading, Glow, Glowed, Glowing, HoverFade, Motion, Motioned, PRESS_SCALE,
     PRESS_SCALE_CARD, Pace, Rising, Saver, Springs, Sprung, Stillness, css_ease, css_ease_out,
     dim_span, ease_in_out_cubic, ease_in_out_expo, ease_out_cubic, ease_out_expo, ease_out_quad,
-    entering, entrance_span, glow_fill, glowing, mix, paced, pressing, spring, veiled,
+    entering, entrance_span, glow_fill, glowing, mix, paced, pressing, smoothstep, spring, veiled,
 };
 pub use notice::Notice;
 pub use option_card::OptionCard;
