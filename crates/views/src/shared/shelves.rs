@@ -565,6 +565,7 @@ impl RenderOnce for PagedHead {
             place,
             title,
             mut base,
+            action,
             more,
             count,
         } = self;
@@ -627,7 +628,7 @@ impl RenderOnce for PagedHead {
             .justify_between()
             .gap_4()
             .child(head)
-            .when_some(self.action, |head, action| {
+            .when_some(action, |head, action| {
                 head.child(action.ml_auto().flex_shrink(1.).min_w_0().self_center())
             });
         out.style().refine(&overrides);

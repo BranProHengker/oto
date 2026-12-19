@@ -96,33 +96,29 @@ pub(crate) fn copyright_notices(album: &Album) -> Vec<SharedString> {
     }
 }
 
-pub(crate) fn release_date_label(value: music::ReleaseDate) -> SharedString {
-    let (year, month, day) = value.parts();
-    let year = format!("{year:04}");
-    let month = match month {
-        Some(1) => t!("month-1"),
-        Some(2) => t!("month-2"),
-        Some(3) => t!("month-3"),
-        Some(4) => t!("month-4"),
-        Some(5) => t!("month-5"),
-        Some(6) => t!("month-6"),
-        Some(7) => t!("month-7"),
-        Some(8) => t!("month-8"),
-        Some(9) => t!("month-9"),
-        Some(10) => t!("month-10"),
-        Some(11) => t!("month-11"),
-        Some(12) => t!("month-12"),
-        _ => return SharedString::from(year),
-    };
-    match day {
-        Some(day) => t!(
-            "date-full",
-            month = &month,
-            day = day.to_string(),
-            year = year
-        ),
-        None => t!("date-month-year", month = &month, year = year),
+pub(crate) fn release_date_label(value: &str) -> SharedString {
+    let parts: Vec<_> = value.split('-').collect();
+    if parts.len() != 3 {
+        return SharedString::from(value.to_owned());
     }
+    let month = match parts[1] {
+        "01" => t!("month-1"),
+        "02" => t!("month-2"),
+        "03" => t!("month-3"),
+        "04" => t!("month-4"),
+        "05" => t!("month-5"),
+        "06" => t!("month-6"),
+        "07" => t!("month-7"),
+        "08" => t!("month-8"),
+        "09" => t!("month-9"),
+        "10" => t!("month-10"),
+        "11" => t!("month-11"),
+        "12" => t!("month-12"),
+        _ => return SharedString::from(value.to_owned()),
+    };
+    let day = parts[2].trim_start_matches('0');
+
+    t!("date-full", month = &month, day = day, year = parts[0])
 }
 
 /// The line of facts under a hero title, joined by bullets. Its text items reach screen readers
@@ -234,7 +230,7 @@ impl Listing {
     fn whence(&self, cx: &App) -> Option<Origin> {
         match self {
             Self::Owned(_) => None,
-            Self::Listed(table) => table.read(cx).delegate().whence(),
+            Self::Listed(table) => tracks::whence(table, cx),
             Self::Origin(origin) => origin.clone(),
         }
     }
@@ -252,7 +248,7 @@ impl Listing {
                 return;
             }
             Self::Owned(tracks) => tracks.clone(),
-            Self::Listed(table) => tracks::displayed(table, cx),
+            Self::Listed(table) => tracks::ordered(table, cx),
         };
         let from = self.whence(cx);
         match shuffle {
