@@ -1,13 +1,14 @@
 use std::ops::Range;
 
 use gpui::prelude::*;
-use gpui::{AnyElement, App, Div, Entity, Pixels, StyleRefinement, Window, div, point};
+use gpui::{AnyElement, App, Corners, Div, Entity, Pixels, StyleRefinement, Window, div, point};
 use state::Sonora;
 use ui::{ActiveTheme as _, Scrollbar, blurring, middle_scroll, pinned_glass, smoothstep, snapped};
 
 use crate::chrome::{Chrome, Sides, inner_corners};
 use crate::shared::banner::Banner;
 use crate::shared::hero::PageHero;
+use crate::shared::page::TABLE_BORDER;
 
 /// The part of a pinned hero's fold before its frosted ground starts to fade in.
 const FROST_FROM: f32 = 0.3;
@@ -224,6 +225,11 @@ impl Fold {
         }
     }
 
+    /// How far the hero's ground has faded in, from 0 at rest to 1 well before it stands compact.
+    pub(crate) fn frost(&self) -> f32 {
+        smoothstep((self.progress - FROST_FROM) / FROST_SPAN)
+    }
+
     /// The scroll offsets across which a hero that `at` describes folds, from at rest to compact.
     pub(crate) fn span(start: Pixels, expanded: Pixels, compact: Pixels) -> Range<Pixels> {
         start..start + (expanded - compact).max(Pixels::ZERO)
@@ -232,7 +238,9 @@ impl Fold {
 
 /// The hero a page pins over its top, on a frosted ground that fades in as it folds, so the
 /// content passing under the compact header blurs rather than shows through it. The ground
-/// spans the sheet from edge to edge while the hero keeps to the page's content.
+/// spans the sheet from edge to edge, or the framed table's bounds on a centred page. As it folds
+/// the hero moves from the page's content to as far from the ground's sides as the compact header
+/// pads its top and bottom, or past the curve of a rounded corner when that is further.
 #[derive(IntoElement)]
 pub(crate) struct StickyHero {
     hero: PageHero,
@@ -243,6 +251,10 @@ pub(crate) struct StickyHero {
     bar: Entity<Scrollbar>,
     /// The page's padding on either side of its content.
     sides: Sides,
+    /// The room the compact header keeps above and below what it holds.
+    pad: Pixels,
+    /// Whether the page stands centred with its table framed.
+    centred: bool,
 }
 
 impl StickyHero {
@@ -252,6 +264,7 @@ impl StickyHero {
         above: Pixels,
         bar: &Entity<Scrollbar>,
         sides: Sides,
+        pad: Pixels,
     ) -> Self {
         Self {
             hero,
@@ -259,15 +272,23 @@ impl StickyHero {
             above,
             bar: bar.clone(),
             sides,
+            pad,
+            centred: false,
         }
+    }
+
+    /// Keeps the ground to the bounds of the framed table on a page that stands centred.
+    pub(crate) fn centred(mut self, centred: bool) -> Self {
+        self.centred = centred;
+        self
     }
 }
 
 impl RenderOnce for StickyHero {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = *cx.theme();
         let fold = self.fold;
-        let frost = smoothstep((fold.progress - FROST_FROM) / FROST_SPAN);
+        let frost = fold.frost();
         // The ground only shows once the hero stands at the top, where it meets the sheet's
         // rounded corners. Its fill and its blur both stop at the curve, and it stays out of a
         // layer of its own, which would drop the blur.
@@ -279,6 +300,19 @@ impl RenderOnce for StickyHero {
             false => theme.background.blend(theme.table_head),
         };
         let inset = theme.metrics.inset;
+        let (left, right, rounded) = match self.centred {
+            true => (
+                self.sides.left + inset + TABLE_BORDER,
+                self.sides.right + inset + TABLE_BORDER,
+                Corners::default(),
+            ),
+            false => (Pixels::ZERO, Pixels::ZERO, corners),
+        };
+        let room = |corner: Pixels| snapped(self.pad.max(corner), window);
+        let folded_left = left + room(rounded.top_left);
+        let folded_right = right + room(rounded.top_right);
+        let rest_left = self.sides.left + inset;
+        let rest_right = self.sides.right + inset;
 
         middle_scroll(
             div()
@@ -296,9 +330,25 @@ impl RenderOnce for StickyHero {
             this.child(
                 div()
                     .absolute()
-                    .inset_0()
-                    .rounded_tl(corners.top_left)
-                    .rounded_tr(corners.top_right)
+                    .top_0()
+                    .bottom_0()
+                    .map(|this| match self.centred {
+                        true => this
+                            .left(left - TABLE_BORDER)
+                            .right(right - TABLE_BORDER)
+                            .child(
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .border_x_1()
+                                    .border_color(theme.border),
+                            ),
+                        false => this
+                            .left_0()
+                            .right_0()
+                            .rounded_tl(corners.top_left)
+                            .rounded_tr(corners.top_right),
+                    })
                     .map(|this| match blurring(cx) {
                         true => pinned_glass(this, cx),
                         false => this.bg(ground),
@@ -314,8 +364,8 @@ impl RenderOnce for StickyHero {
         .child(
             div()
                 .relative()
-                .pl(self.sides.left + inset)
-                .pr(self.sides.right + inset)
+                .pl(rest_left + (folded_left - rest_left) * frost)
+                .pr(rest_right + (folded_right - rest_right) * frost)
                 .child(self.hero.folded(fold.progress, self.above)),
         )
     }

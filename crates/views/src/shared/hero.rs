@@ -665,13 +665,16 @@ impl RenderOnce for PageHero {
             })
         });
 
+        let stacked = pose.is_none() && crate::chrome::Chrome::content(window, cx) < px(440.);
         let row = div()
             .id(self.id.clone())
             .flex()
             .flex_none()
-            .map(|row| match pose {
-                None => row.items_end().gap(COVER_GAP).pb(COVER_FOOT),
-                Some(pose) => row
+            .overflow_hidden()
+            .map(|row| match (pose, stacked) {
+                (None, true) => row.flex_col().items_start().gap_4().pb(COVER_FOOT),
+                (None, false) => row.items_end().gap(COVER_GAP).pb(COVER_FOOT),
+                (Some(pose), _) => row
                     .items_start()
                     .h(pose.height)
                     .pt(pose.pad_top)
@@ -681,9 +684,11 @@ impl RenderOnce for PageHero {
         let column = div()
             .flex()
             .flex_col()
-            .flex_1()
             .min_w_0()
-            .min_h(art)
+            .map(|col| match stacked {
+                true => col.w_full(),
+                false => col.flex_1().min_h(art),
+            })
             .justify_end()
             .gap(LINE_GAP)
             .line_height(relative(LEADING));

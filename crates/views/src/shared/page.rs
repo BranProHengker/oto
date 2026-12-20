@@ -18,7 +18,7 @@ use crate::shared::tracks::{self, TrackSource};
 
 /// The width of the border around a framed table, which starts its rows this much lower than
 /// the box the page measures the scroll from.
-const TABLE_BORDER: Pixels = px(1.);
+pub(super) const TABLE_BORDER: Pixels = px(1.);
 
 pub(crate) fn store(
     settings: &Entity<AppSettings>,
@@ -280,7 +280,9 @@ pub(crate) fn sticky_header(
         .px(inset)
         .child(stage.room(heights.rest))
         .into_any_element();
-    let overlay = StickyHero::new(hero, fold, resting.above, bar, sides).into_any_element();
+    let overlay = StickyHero::new(hero, fold, resting.above, bar, sides, heights.pad)
+        .centred(framed(window, cx))
+        .into_any_element();
     Sticky {
         room,
         hero: overlay,

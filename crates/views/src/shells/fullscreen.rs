@@ -183,6 +183,10 @@ pub struct FullscreenView {
     /// The height the controls take with nothing clamping them, measured a frame ago. The dock
     /// shrinks from it while it fades, so the column moves in step with the cover.
     dock_natural: Rc<Cell<Pixels>>,
+    /// How wide the corner's leave button stands with whatever shares its row, measured as it
+    /// last drew. The room the corner keeps for it opens and closes from there as it wakes and
+    /// sleeps, so the pill glides into the corner after it instead of jumping there.
+    leave_width: Rc<Cell<Pixels>>,
     /// The volume slider beside the mute button below `Room::Wide`, where the controls lie the
     /// way the player bar's do, and where the pointer hovers it.
     volume_bar: ScrubberState,
@@ -290,6 +294,7 @@ impl FullscreenView {
             cover_bounds: Rc::default(),
             landing: false,
             dock_natural: Rc::new(Cell::new(Pixels::ZERO)),
+            leave_width: Rc::default(),
             volume_bar: ScrubberState::new("fullscreen-volume"),
             sessions: cx.new(SessionsButton::new),
             over_volume: None,
@@ -1446,11 +1451,52 @@ impl FullscreenView {
             .h(snapped(theme.metrics.player_bar, window))
             .flex()
             .items_center()
-            .gap(px(CORNER_GAP))
             .when(hide < 1., |this| {
                 this.child(asleep(div().child(self.pill(cx)), hide))
             })
-            .child(self.leave(idle, ambient::shown(cx), false, cx))
+            .child(self.corner_leave(idle, cx))
+    }
+
+    /// The corner's leave button inside the room the corner keeps for it, which opens as the
+    /// button wakes and closes as it sleeps, so the pill beside it glides into the corner and
+    /// back out of it rather than jumping.
+    fn corner_leave(&self, idle: f32, cx: &mut Context<Self>) -> impl IntoElement {
+        let measured = self.leave_width.get();
+        let known = measured > Pixels::ZERO;
+        let width = self.leave_width.clone();
+        let me = cx.entity_id();
+
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_end()
+            .relative()
+            .h_full()
+            .ml(px(CORNER_GAP) * (1. - idle))
+            .when(known, |this| this.w(measured * (1. - idle)))
+            .when(idle < 1., |this| {
+                this.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .when(known, |this| this.absolute().top_0().bottom_0().right_0())
+                        .child(
+                            canvas(
+                                move |at, window, cx| {
+                                    if (width.get() - at.size.width).abs() >= px(0.5) {
+                                        width.set(at.size.width);
+                                        window.defer(cx, move |_, cx| cx.notify(me));
+                                    }
+                                },
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .size_full(),
+                        )
+                        .child(self.leave(idle, ambient::shown(cx), false, cx)),
+                )
+            })
     }
 
     /// The pill below `Room::Wide`, floating centred over whatever lies above the bar along the
@@ -1815,6 +1861,7 @@ impl Render for FullscreenView {
             .flex()
             .flex_col()
             .flex_1()
+            .h_full()
             .min_h_0()
             .w_full()
             .gap_5()

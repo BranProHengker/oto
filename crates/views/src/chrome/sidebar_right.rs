@@ -354,10 +354,11 @@ impl Render for SidebarRight {
         let dual = self.order.len() > 1;
         let min_w = self.min_breadth();
         let max_w = if dual { MAX_WIDTH * 2. } else { MAX_WIDTH };
+        let keep = if dual { px(320.) } else { MIN_CONTENT };
 
         Panel::new("sidebar-right", Side::Right, self.breadth())
             .limits(Pixels::ZERO, max_w)
-            .reach(super::cap(min_w, max_w, MIN_CONTENT, window))
+            .reach(super::cap(min_w, max_w, keep, window))
             .grip_above(super::Chrome::bottom(cx))
             .clears_neighbour_scrollbar()
             .on_resize(cx.listener(move |this, width: &Pixels, _, cx| {
