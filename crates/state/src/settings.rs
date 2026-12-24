@@ -515,7 +515,7 @@ const DEFAULT_STARTUP: &str = "home";
 pub const SYSTEM_FONT: &str = "auto";
 /// Every lyrics source Sonora knows by the name its provider reports, in the order a fresh
 /// install prefers them.
-pub const LYRICS_SOURCES: [&str; 12] = [
+pub const LYRICS_SOURCES: [&str; 13] = [
     LOCAL,
     "Subsonic",
     "Jellyfin",
@@ -528,6 +528,7 @@ pub const LYRICS_SOURCES: [&str; 12] = [
     "LrcLib",
     "Kugou",
     "NetEase",
+    "Genius",
 ];
 
 /// A pin together with the provider it belongs to. The pin is flattened so the stored JSON
@@ -973,7 +974,7 @@ impl Default for Values {
             plex_lyrics_offered: false,
             lyrics_enabled: true,
             lyrics_provider_priority: lyrics_priority(&[]),
-            // Kugou and NetEase, the last two, start switched off.
+            // Kugou, NetEase and Genius, the last three, start switched off.
             lyrics_providers: LYRICS_SOURCES[..10]
                 .iter()
                 .map(|name| name.to_string())
@@ -4081,7 +4082,8 @@ mod tests {
                 "Musixmatch",
                 "LrcLib",
                 "Kugou",
-                "NetEase"
+                "NetEase",
+                "Genius"
             ]
             .map(str::to_owned)
         );

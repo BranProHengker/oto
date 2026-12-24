@@ -17,6 +17,7 @@ pub mod engine;
 pub mod equalizer;
 pub mod escape;
 pub mod features;
+pub mod genius;
 pub mod hls;
 pub mod import;
 pub mod jellyfin;
