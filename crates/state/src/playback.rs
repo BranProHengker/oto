@@ -4198,7 +4198,7 @@ impl Playback {
                 self.state = PlaybackState::Loading;
                 log::warn!("playback: the provider went stale, waiting for a reconnect");
             }
-            BackendEvent::Unavailable { timed_out, .. } => {
+            BackendEvent::Unavailable { cause, .. } => {
                 let failed = self.track.take();
                 self.fails += 1;
                 self.given_up = failed.as_ref().and_then(|track| track.id.clone());
@@ -4219,12 +4219,13 @@ impl Playback {
                 match exhausted {
                     true => {
                         log::warn!("playback: {FAILURE_LIMIT} tracks failed in a row, stopping");
-                        match timed_out || !self.module_suspect(cx) {
+                        match cause != music::Unplayable::Failed || !self.module_suspect(cx) {
                             true => Toasts::show(
                                 Outcome::Failed,
-                                match timed_out {
-                                    true => "toast-playback-timed-out",
-                                    false => "toast-playback-stopped",
+                                match cause {
+                                    music::Unplayable::TimedOut => "toast-playback-timed-out",
+                                    music::Unplayable::Unverified => "toast-playback-unverified",
+                                    music::Unplayable::Failed => "toast-playback-stopped",
                                 },
                                 cx,
                             ),
@@ -4239,9 +4240,10 @@ impl Playback {
                     }
                     false => Toasts::linked(
                         Outcome::Failed,
-                        match timed_out {
-                            true => "toast-track-timed-out",
-                            false => "toast-track-unplayable",
+                        match cause {
+                            music::Unplayable::TimedOut => "toast-track-timed-out",
+                            music::Unplayable::Unverified => "toast-track-unverified",
+                            music::Unplayable::Failed => "toast-track-unplayable",
                         },
                         name,
                         target,

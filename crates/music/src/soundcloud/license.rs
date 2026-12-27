@@ -8,15 +8,21 @@
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
-use reqwest::Url;
 use reqwest::header::{CONTENT_TYPE, ORIGIN, REFERER};
+use reqwest::{StatusCode, Url};
 use widevine::Cdm;
+
+use crate::UnverifiedHost;
 
 /// Where the web player asks for a Widevine license.
 const LICENSE: &str = "https://license.media-streaming.soundcloud.cloud/playback/widevine";
 
 /// The origin the web player calls from.
 const SITE: &str = "https://soundcloud.com";
+
+/// Whether SoundCloud turns down Oto's Widevine on this system. It wants the app around the
+/// module verified on Windows and macOS, while Linux has no such verification.
+pub(crate) const REFUSED: bool = cfg!(any(windows, target_os = "macos"));
 
 /// How long the license server may take to answer.
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -32,6 +38,11 @@ const CEILING: usize = 1024 * 1024;
 /// the CDM can only be part way through one at a time and the next track licenses while this
 /// one plays.
 pub(crate) async fn license(http: &reqwest::Client, pssh: &[u8], token: &str) -> Result<Cdm> {
+    // Nobody is asked to download a module where it would not help, so a missing one there means
+    // the same as a refusal.
+    if REFUSED && !widevine::available() {
+        return Err(UnverifiedHost.into());
+    }
     widevine::require()?;
     let init = pssh.to_vec();
     let licensing = widevine::licensing().await;
@@ -75,6 +86,10 @@ async fn exchange(http: &reqwest::Client, challenge: Vec<u8>, token: &str) -> Re
         .map_err(reqwest::Error::without_url)
         .context("cannot reach soundcloud's license server")?;
     let status = response.status();
+    // A bad token is a 401, so a 403 turns down the challenge itself.
+    if REFUSED && status == StatusCode::FORBIDDEN {
+        return Err(UnverifiedHost.into());
+    }
     if !status.is_success() {
         bail!("soundcloud's license server answered {status}");
     }

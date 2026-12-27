@@ -1235,7 +1235,7 @@ impl Brain {
         if let Some(track) = self.track.take() {
             self.report(PlaybackEvent::Unavailable {
                 id: Some(track.id),
-                timed_out: false,
+                cause: crate::Unplayable::Failed,
             });
         }
     }

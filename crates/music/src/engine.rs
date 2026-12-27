@@ -861,7 +861,7 @@ async fn engine_loop<F: Fetch>(
                                     (false, true) => PlaybackEvent::Blocked,
                                     (false, false) => PlaybackEvent::Unavailable {
                                         id: Some(id),
-                                        timed_out: crate::trouble::timed_out(&format!("{error:#}")),
+                                        cause: crate::Unplayable::of(&error),
                                     },
                                 },
                             };
@@ -1497,7 +1497,7 @@ fn audio_loop<F: Fetch>(
                             events
                                 .send(PlaybackEvent::Unavailable {
                                     id: Some(id),
-                                    timed_out: false,
+                                    cause: crate::Unplayable::Failed,
                                 })
                                 .ok();
                         }
@@ -1591,7 +1591,7 @@ fn audio_loop<F: Fetch>(
                         events
                             .send(PlaybackEvent::Unavailable {
                                 id: Some(join.ended),
-                                timed_out: false,
+                                cause: crate::Unplayable::Failed,
                             })
                             .ok();
                         continue;
@@ -1625,7 +1625,7 @@ fn audio_loop<F: Fetch>(
                                     events
                                         .send(PlaybackEvent::Unavailable {
                                             id: Some(id),
-                                            timed_out: false,
+                                            cause: crate::Unplayable::Failed,
                                         })
                                         .ok();
                                     continue;

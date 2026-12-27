@@ -77,6 +77,10 @@ const STRIP_FLIGHT: &str = "fullscreen-strip-cover";
 /// The space between the pill and the leave button in the corner, and between the transport and
 /// the volume where the volume follows it.
 const CORNER_GAP: f32 = 8.;
+/// The share of the idle spring over which the corner's leave button fades while the pill stays
+/// up. The room it stands in closes over the rest, so the pill only glides into the corner once
+/// the button is gone.
+const LEAVE_FADE: f32 = 0.5;
 /// A closed panel fading out, a little quicker than one comes in.
 const PANEL_LEAVE: SpringConfig = ui::spring(0.24, 0.);
 /// How far the page's foot lifts the row along the bottom, which puts it level with the
@@ -1454,17 +1458,25 @@ impl FullscreenView {
             .when(hide < 1., |this| {
                 this.child(asleep(div().child(self.pill(cx)), hide))
             })
-            .child(self.corner_leave(idle, cx))
+            .child(self.corner_leave(hide, idle, cx))
     }
 
     /// The corner's leave button inside the room the corner keeps for it, which opens as the
     /// button wakes and closes as it sleeps, so the pill beside it glides into the corner and
-    /// back out of it rather than jumping.
-    fn corner_leave(&self, idle: f32, cx: &mut Context<Self>) -> impl IntoElement {
+    /// back out of it rather than jumping. When the pill stays up, the button fades out before
+    /// its room closes, so the pill waits until it is gone before gliding into the corner.
+    fn corner_leave(&self, hide: f32, idle: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let measured = self.leave_width.get();
         let known = measured > Pixels::ZERO;
         let width = self.leave_width.clone();
         let me = cx.entity_id();
+        let (fade, open) = match hide > 0. {
+            true => (idle, 1.),
+            false => (
+                (idle / LEAVE_FADE).clamp(0., 1.),
+                ((1. - idle) / (1. - LEAVE_FADE)).clamp(0., 1.),
+            ),
+        };
 
         div()
             .flex()
@@ -1473,9 +1485,9 @@ impl FullscreenView {
             .justify_end()
             .relative()
             .h_full()
-            .ml(px(CORNER_GAP) * (1. - idle))
-            .when(known, |this| this.w(measured * (1. - idle)))
-            .when(idle < 1., |this| {
+            .ml(px(CORNER_GAP) * open)
+            .when(known, |this| this.w(measured * open))
+            .when(fade < 1., |this| {
                 this.child(
                     div()
                         .flex()
@@ -1494,7 +1506,7 @@ impl FullscreenView {
                             .absolute()
                             .size_full(),
                         )
-                        .child(self.leave(idle, ambient::shown(cx), false, cx)),
+                        .child(self.leave(fade, ambient::shown(cx), false, cx)),
                 )
             })
     }

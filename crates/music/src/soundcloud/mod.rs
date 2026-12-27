@@ -160,8 +160,9 @@ impl MusicProvider for SoundCloudProvider {
     }
 
     fn protected(&self) -> bool {
-        // label releases stream only under Widevine
-        true
+        // Label releases stream only under Widevine. Where SoundCloud refuses Oto's module
+        // anyway, there is no point in asking the listener to download one.
+        !license::REFUSED
     }
 
     async fn restore(&self) -> Result<Option<ProviderSession>> {

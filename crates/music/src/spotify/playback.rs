@@ -699,7 +699,7 @@ fn translate(event: PlayerEvent) -> Option<PlaybackEvent> {
         } => Some(PlaybackEvent::Throttled { id: track_id(uri) }),
         PlayerEvent::Unavailable { track_id: uri, .. } => Some(PlaybackEvent::Unavailable {
             id: track_id(uri),
-            timed_out: false,
+            cause: crate::Unplayable::Failed,
         }),
         _ => None,
     }
