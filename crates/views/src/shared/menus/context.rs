@@ -12,7 +12,7 @@ use state::{
     Shelf, Sonora,
 };
 use ui::{
-    ActiveTheme as _, ArrowRing, Button, Hint, Menu, MenuItem, MenuPress, MenuSearch, Perch, Pin,
+    ActiveTheme as _, ArrowRing, Button, Hint, Menu, MenuGrip, MenuItem, MenuSearch, Perch, Pin,
     PinKind, Scrollbar, SubmenuState,
 };
 
@@ -686,7 +686,7 @@ fn item_shell(id: &'static str, tiles: Vec<Tile>) -> Menu {
     let menu = Menu::new(id).min_w(ITEM_MENU_WIDTH);
     match tiles.is_empty() {
         true => menu,
-        false => menu.header_with_press(move |press| Tiles(tiles, press)),
+        false => menu.header_with(move |grip| Tiles(tiles, grip)),
     }
 }
 
@@ -714,6 +714,8 @@ struct Tile {
     active: bool,
     /// Draws a download ring instead of the icon.
     ring: Option<Ring>,
+    /// Whether picking the tile closes the menu.
+    closes: bool,
     on_click: Option<TileClick>,
 }
 
@@ -735,8 +737,14 @@ impl Tile {
             tip,
             active: false,
             ring: None,
+            closes: false,
             on_click: None,
         }
+    }
+
+    fn closes(mut self) -> Self {
+        self.closes = true;
+        self
     }
 
     fn active(mut self, active: bool) -> Self {
@@ -759,16 +767,16 @@ impl FluentBuilder for Tile {}
 
 /// The row of toggles on top of an item menu: the favorite, the library where it is apart from
 /// the favorites, the download and the pin. The tiles share the row evenly, only a tile that is on
-/// has a fill, and they leave the menu open when picked. Letting go of the press that opened the
-/// menu over a tile picks it, as it does over a row.
+/// has a fill, and picking one leaves the menu open unless the tile closes it. Letting go of the
+/// press that opened the menu over a tile picks it, as it does over a row.
 #[derive(IntoElement)]
-struct Tiles(Vec<Tile>, Option<MenuPress>);
+struct Tiles(Vec<Tile>, MenuGrip);
 
 impl RenderOnce for Tiles {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = *cx.theme();
         let tucked = ui::tucked(theme.radius, window);
-        let press = self.1;
+        let grip = self.1;
         div()
             .flex()
             .flex_row()
@@ -781,8 +789,10 @@ impl RenderOnce for Tiles {
                     tip,
                     active,
                     ring,
+                    closes,
                     on_click,
                 } = tile;
+                let grip = grip.clone();
                 Button::new(id)
                     .ghost()
                     .flex_1()
@@ -808,10 +818,17 @@ impl RenderOnce for Tiles {
                         None => button.icon(icon),
                     })
                     .when_some(on_click, |button, click| {
-                        let released = click.clone();
+                        let press = grip.press().cloned();
+                        let pick: TileClick = Rc::new(move |window, cx| {
+                            click(window, cx);
+                            if closes {
+                                grip.close(window, cx);
+                            }
+                        });
+                        let released = pick.clone();
                         button
-                            .on_click(move |_, window, cx| click(window, cx))
-                            .when_some(press.clone(), |button, press| {
+                            .on_click(move |_, window, cx| pick(window, cx))
+                            .when_some(press, |button, press| {
                                 button.on_mouse_up(press.button(), move |event, window, cx| {
                                     if press.release(event, cx).is_some() {
                                         released(window, cx);
@@ -823,8 +840,8 @@ impl RenderOnce for Tiles {
     }
 }
 
-/// The pin tile, lit while the item is pinned. It is disabled for an item whose provider the
-/// app cannot name again after a restart.
+/// The pin tile, lit while the item is pinned. Picking it closes the menu. It is disabled for an
+/// item whose provider the app cannot name again after a restart.
 fn pin_tile(pin: Pin, cx: &App) -> Tile {
     let pins = Sonora::global(cx).pins.clone();
     let known = pins.read(cx).slug_of(&pin.id, cx).is_some();
@@ -838,6 +855,7 @@ fn pin_tile(pin: Pin, cx: &App) -> Tile {
         },
     )
     .active(pinned)
+    .closes()
     .when(known, |tile| {
         tile.on_click(move |_, cx| pins.update(cx, |pins, cx| pins.toggle(pin.clone(), cx)))
     })
